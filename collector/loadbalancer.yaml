@@ -1,0 +1,70 @@
+# Tier 1: exact metrics BEFORE sampling, then trace-id affinity towards the sampling tier.
+
+receivers:
+  otlp:
+    protocols:
+      http: { endpoint: 0.0.0.0:4318 }
+      grpc: { endpoint: 0.0.0.0:4317 }
+
+processors:
+  memory_limiter: { check_interval: 1s, limit_percentage: 75, spike_limit_percentage: 20 }
+  # A span without tenant is labelled, counted and alerted on. Its tenant is never guessed.
+  transform/tenant:
+    error_mode: ignore
+    trace_statements:
+      - set(span.attributes["tenant.id"], "unknown") where span.attributes["tenant.id"] == nil
+  # signal_to_metrics emits one delta per batch; Prometheus needs a running total.
+  delta_to_cumulative: { max_stale: 24h }
+  batch/metrics: { timeout: 1s }
+
+connectors:
+  # Rate, errors, duration: computed on 100% of spans.
+  span_metrics:
+    metrics_flush_interval: 5s
+    exclude_dimensions: [span.name]
+    dimensions:
+      - name: tenant.id
+      - name: gen_ai.operation.name
+      - name: gen_ai.tool.name
+      - name: gen_ai.request.model
+      - name: error.type
+    histogram:
+      explicit: { buckets: [10ms, 50ms, 100ms, 250ms, 500ms, 1s, 2s, 5s, 10s, 20s, 60s] }
+  # Billable tokens: inference spans only. invoke_agent carries an aggregate of the same tokens.
+  # Not the `sum` connector: in v0.166.0 it adds the value once PER grouping attribute, so
+  # grouping by tenant and model doubles every bill (caught by `make e2e`).
+  signal_to_metrics:
+    spans:
+      - name: gen_ai.tokens.input
+        conditions: &inference
+          - attributes["gen_ai.usage.input_tokens"] != nil and IsMatch(attributes["gen_ai.operation.name"], "^(chat|text_completion|generate_content)$")
+        attributes: &by [{ key: tenant.id }, { key: gen_ai.request.model, default_value: unknown }]
+        sum: { value: 'Int(attributes["gen_ai.usage.input_tokens"])', monotonic: true }
+      - name: gen_ai.tokens.output
+        conditions: *inference
+        attributes: *by
+        sum: { value: 'Int(attributes["gen_ai.usage.output_tokens"])', monotonic: true }
+
+exporters:
+  prometheus: { endpoint: 0.0.0.0:8889 }
+  load_balancing:
+    routing_key: traceID
+    protocol:
+      otlp: { tls: { insecure: true } } # demo network; use mTLS in production
+    resolver:
+      static: { hostnames: ["sampling-1:4317", "sampling-2:4317"] } # `k8s` resolver in production
+
+service:
+  telemetry:
+    metrics:
+      readers:
+        - pull: { exporter: { prometheus: { host: 0.0.0.0, port: 8888 } } }
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter, transform/tenant]
+      exporters: [span_metrics, signal_to_metrics, load_balancing]
+    metrics:
+      receivers: [otlp, span_metrics, signal_to_metrics]
+      processors: [delta_to_cumulative, batch/metrics]
+      exporters: [prometheus]

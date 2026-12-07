@@ -1,0 +1,22 @@
+{
+  "dataset": "fixture",
+  "n": 60,
+  "mean_steps": 25.6,
+  "coverage": 0.7,
+  "symptom_is_cause": 0.7,
+  "symptom_is_cause_ci95": [
+    0.575,
+    0.801
+  ],
+  "symptom_within_1": 0.7,
+  "cause_in_window_3": 0.7,
+  "step_ceiling_by_window": {
+    "1": 1.0,
+    "3": 1.0,
+    "5": 1.0,
+    "10": 1.0
+  },
+  "symptom_before_cause": 0.0,
+  "median_lag_steps": 0.0,
+  "ms_per_trajectory": 0.691
+}

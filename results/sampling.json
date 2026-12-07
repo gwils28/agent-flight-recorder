@@ -1,0 +1,9 @@
+{
+  "true_rate": 0.02,
+  "naive_rate": 0.2807,
+  "weighted_rate": 0.0201,
+  "true_p95": 11.6697,
+  "naive_p95": 21.4952,
+  "weighted_p95": 11.6259,
+  "stored": 0.0714
+}

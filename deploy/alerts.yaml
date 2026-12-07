@@ -1,0 +1,23 @@
+groups:
+  - name: telemetry
+    rules:
+      - alert: SdkDropsSpans
+        expr: sum by (job) (rate(otel_sdk_processor_span_processed_total{error_type!=""}[5m])) > 0
+        for: 5m
+        annotations: { summary: "Agents lose spans: raise the queue size or check the Collector." }
+      - alert: TracesEvictedBeforeDecision
+        expr: sum by (instance) (rate(otelcol_processor_tail_sampling_sampling_trace_dropped_too_early[5m])) > 0
+        for: 2m
+        annotations: { summary: "num_traces is too low: sampling weights are now wrong." }
+      - alert: CollectorRefusesSpans
+        expr: sum by (instance) (rate(otelcol_receiver_refused_spans[5m])) > 0
+        for: 2m
+        annotations: { summary: "memory_limiter is refusing data: scale the tier." }
+      - alert: CollectorExportFailures
+        expr: sum by (instance, exporter) (rate(otelcol_exporter_send_failed_spans[5m])) > 0
+        for: 5m
+        annotations: { summary: "A backend rejects spans or is down." }
+      - alert: SpansWithoutTenant
+        expr: sum by (job) (rate(traces_span_metrics_calls_total{tenant_id="unknown"}[5m])) > 0
+        for: 5m
+        annotations: { summary: "A service emits spans without tenant.id: its cost is unattributed." }

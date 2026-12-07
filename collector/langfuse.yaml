@@ -1,0 +1,14 @@
+# Overlay for the sampling tier: also send metadata to Langfuse (OTLP/HTTP only, no gRPC).
+# Merged after sampling.yaml. Lists are replaced by the merge, hence the repeated otlp_grpc/tempo.
+
+exporters:
+  otlp_http/langfuse:
+    endpoint: http://langfuse-web:3000/api/public/otel
+    headers:
+      Authorization: "Basic ${env:LANGFUSE_BASIC_AUTH}"
+      x-langfuse-ingestion-version: "4"
+
+service:
+  pipelines:
+    traces/meta:
+      exporters: [otlp_grpc/tempo, otlp_http/langfuse]

@@ -1,0 +1,22 @@
+{
+  "dataset": "Hand-Crafted",
+  "n": 58,
+  "mean_steps": 51.6,
+  "coverage": 0.914,
+  "symptom_is_cause": 0.052,
+  "symptom_is_cause_ci95": [
+    0.018,
+    0.141
+  ],
+  "symptom_within_1": 0.172,
+  "cause_in_window_3": 0.362,
+  "step_ceiling_by_window": {
+    "1": 0.259,
+    "3": 0.448,
+    "5": 0.534,
+    "10": 0.759
+  },
+  "symptom_before_cause": 0.517,
+  "median_lag_steps": 3,
+  "ms_per_trajectory": 0.393
+}

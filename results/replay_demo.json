@@ -1,0 +1,26 @@
+{
+  "recorded_answer": "reset_password",
+  "verdict_by_suspect": {
+    "search_kb": {
+      "status": "not_confirmed",
+      "control_failures": 5,
+      "counterfactual_failures": 5,
+      "runs": 5,
+      "p_value": 1.0
+    },
+    "get_account": {
+      "status": "not_confirmed",
+      "control_failures": 5,
+      "counterfactual_failures": 5,
+      "runs": 5,
+      "p_value": 1.0
+    },
+    "get_incidents": {
+      "status": "confirmed",
+      "control_failures": 5,
+      "counterfactual_failures": 0,
+      "runs": 5,
+      "p_value": 0.004
+    }
+  }
+}

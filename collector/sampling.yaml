@@ -1,0 +1,102 @@
+# Tier 2: ONE tail decision per trace, then two data paths (metadata, content).
+# Needs --feature-gates=processor.tailsamplingprocessor.recordpolicy (source of sampling.weight).
+
+receivers:
+  otlp:
+    protocols:
+      grpc: { endpoint: 0.0.0.0:4317 }
+
+processors:
+  memory_limiter: { check_interval: 1s, limit_percentage: 75, spike_limit_percentage: 20 }
+
+  tail_sampling:
+    decision_wait: ${env:DECISION_WAIT:-60s} # above the P99 duration of a SEGMENT
+    num_traces: ${env:NUM_TRACES:-400000} # above peak traces/s x decision_wait, with margin
+    decision_cache: { sampled_cache_size: 800000, non_sampled_cache_size: 800000 }
+    policies:
+      - { name: keep-errors, type: status_code, status_code: { status_codes: [ERROR] } }
+      - { name: keep-slow, type: latency, latency: { threshold_ms: 20000 } }
+      - name: keep-risky
+        type: string_attribute
+        string_attribute: { key: agent.risk_tier, values: [r2, r3] }
+      - name: keep-flagged
+        type: boolean_attribute
+        boolean_attribute: { key: debug.force_keep, value: true }
+      - { name: baseline, type: probabilistic, probabilistic: { sampling_percentage: 5 } }
+
+  # 1 / inclusion probability. A trace kept by `baseline` matched no other policy: 1 / 0.05.
+  # Keep this value in sync with sampling_percentage (tests/test_collector_config.py checks it).
+  transform/weight:
+    error_mode: ignore
+    trace_statements:
+      - set(span.attributes["sampling.weight"], 1.0)
+      - set(span.attributes["sampling.weight"], 20.0) where scope.attributes["tailsampling.policy"] == "baseline"
+
+  # Metadata path: no prompt, answer, tool payload or exception text goes through.
+  transform/strip_content:
+    error_mode: propagate # fail closed: a batch that cannot be stripped is not exported
+    # One group per context. In a single flat list, the inferred context is the lowest one
+    # (spanevent): the span statements would then be skipped on spans without events, silently.
+    trace_statements:
+      - context: span
+        statements:
+          - delete_matching_keys(span.attributes, "^gen_ai\\.(input\\.messages|output\\.messages|system_instructions|tool\\.call\\.(arguments|result)|tool\\.definitions|retrieval\\.(query\\.text|documents)|memory\\.(query\\.text|records)|prompt|completion)")
+          - set(span.status.message, "")
+      - context: spanevent
+        statements:
+          - delete_matching_keys(spanevent.attributes, "^(gen_ai\\..*|exception\\.(message|stacktrace))$")
+
+  # Content path: content-bearing spans only.
+  filter/content_only:
+    error_mode: propagate
+    traces:
+      span:
+        - >-
+          attributes["gen_ai.input.messages"] == nil and attributes["gen_ai.output.messages"] == nil
+          and attributes["gen_ai.tool.call.arguments"] == nil
+          and attributes["gen_ai.tool.call.result"] == nil
+
+  # Second net behind the in-process masking. Same patterns as src/flightrec/redact.py.
+  redaction/pii:
+    allow_all_keys: true
+    redact_all_types: true
+    # Numeric metadata that could look like a card number.
+    ignored_keys: [gen_ai.usage.input_tokens, gen_ai.usage.output_tokens, sampling.weight]
+    blocked_values:
+      - '[\w.+-]+@[\w-]+\.[\w.]+'
+      - '\b[A-Z]{2}\d{2}(?:\s?[0-9A-Z]{4}){3,7}(?:\s?[0-9A-Z]{1,3})?\b'
+      - '\b\d(?:[ -]?\d){12,15}\b'
+    summary: silent
+
+  batch: { send_batch_size: 8192, timeout: 2s }
+
+connectors:
+  forward/meta:
+  forward/content:
+
+exporters:
+  otlp_grpc/tempo:
+    endpoint: tempo:4317
+    tls: { insecure: true } # demo network; use mTLS in production
+  otlp_http/vault:
+    endpoint: http://vault:4319
+    headers: { Authorization: "Bearer ${env:VAULT_INGEST_TOKEN}" }
+
+service:
+  telemetry:
+    metrics:
+      readers:
+        - pull: { exporter: { prometheus: { host: 0.0.0.0, port: 8888 } } }
+  pipelines:
+    traces/decide:
+      receivers: [otlp]
+      processors: [memory_limiter, tail_sampling, transform/weight]
+      exporters: [forward/meta, forward/content]
+    traces/meta:
+      receivers: [forward/meta]
+      processors: [transform/strip_content, batch]
+      exporters: [otlp_grpc/tempo]
+    traces/content:
+      receivers: [forward/content]
+      processors: [filter/content_only, redaction/pii, batch]
+      exporters: [otlp_http/vault]

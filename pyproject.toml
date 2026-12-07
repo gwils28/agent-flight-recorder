@@ -1,0 +1,48 @@
+[project]
+name = "flightrec"
+version = "0.1.0"
+description = "Agent Flight Recorder: OpenTelemetry GenAI tracing, unbiased sampling, failure localization and counterfactual replay for LLM agents."
+readme = "README.md"
+license = "MIT"
+authors = [{ name = "Wilson Goma" }]
+requires-python = ">=3.11"
+dependencies = [
+    "opentelemetry-sdk>=1.46,<2",
+    "opentelemetry-exporter-otlp-proto-http>=1.46,<2",
+    "cryptography>=43",
+    "numpy>=1.26",
+]
+
+[project.optional-dependencies]
+evals = ["openai>=1.60", "pandas>=2.2", "pyarrow>=17", "huggingface-hub>=0.26"]
+
+[project.scripts]
+flightrec = "flightrec.cli:main"
+
+[dependency-groups]
+dev = ["pytest>=8", "ruff>=0.8", "pyyaml>=6"]
+docs = ["matplotlib>=3.9", "jupyter>=1.0", "ipykernel>=6.29"]
+
+[tool.uv]
+default-groups = ["dev", "docs"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/flightrec"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM"]
+
+[tool.ruff.lint.per-file-ignores]
+"lab/exercise/*" = ["F401", "B904"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests", "lab"]
+addopts = "-q"

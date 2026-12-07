@@ -1,0 +1,93 @@
+# make up-langfuse. Optional LLM view, about 3 GB of images. Local demo only: Helm in production.
+x-langfuse-env: &env
+  NEXTAUTH_URL: http://localhost:3301
+  DATABASE_URL: postgresql://postgres:${LANGFUSE_DB_PASSWORD}@langfuse-postgres:5432/postgres
+  SALT: ${LANGFUSE_SALT}
+  ENCRYPTION_KEY: ${LANGFUSE_ENCRYPTION_KEY}
+  TELEMETRY_ENABLED: "false"
+  CLICKHOUSE_MIGRATION_URL: clickhouse://langfuse-clickhouse:9000
+  CLICKHOUSE_URL: http://langfuse-clickhouse:8123
+  CLICKHOUSE_USER: clickhouse
+  CLICKHOUSE_PASSWORD: ${LANGFUSE_DB_PASSWORD}
+  CLICKHOUSE_CLUSTER_ENABLED: "false"
+  LANGFUSE_S3_EVENT_UPLOAD_BUCKET: langfuse
+  LANGFUSE_S3_EVENT_UPLOAD_REGION: auto
+  LANGFUSE_S3_EVENT_UPLOAD_ACCESS_KEY_ID: minio
+  LANGFUSE_S3_EVENT_UPLOAD_SECRET_ACCESS_KEY: ${LANGFUSE_DB_PASSWORD}
+  LANGFUSE_S3_EVENT_UPLOAD_ENDPOINT: http://langfuse-minio:9000
+  LANGFUSE_S3_EVENT_UPLOAD_FORCE_PATH_STYLE: "true"
+  REDIS_HOST: langfuse-redis
+  REDIS_PORT: "6379"
+  REDIS_AUTH: ${LANGFUSE_DB_PASSWORD}
+
+x-langfuse-deps: &deps
+  langfuse-postgres: { condition: service_healthy }
+  langfuse-clickhouse: { condition: service_healthy }
+  langfuse-redis: { condition: service_started }
+  langfuse-minio: { condition: service_started }
+
+x-sampling: &sampling
+  command:
+    - --config=/etc/otelcol/sampling.yaml
+    - --config=/etc/otelcol/langfuse.yaml
+    - --feature-gates=processor.tailsamplingprocessor.recordpolicy
+  environment:
+    LANGFUSE_BASIC_AUTH: ${LANGFUSE_BASIC_AUTH}
+
+services:
+  sampling-1: *sampling
+  sampling-2: *sampling
+
+  langfuse-web:
+    image: docker.langfuse.com/langfuse/langfuse:4.94.0
+    depends_on: *deps
+    ports: ["127.0.0.1:3301:3000"]
+    environment:
+      <<: *env
+      NEXTAUTH_SECRET: ${LANGFUSE_SALT}
+      LANGFUSE_INIT_ORG_ID: flightrec
+      LANGFUSE_INIT_PROJECT_ID: agents
+      LANGFUSE_INIT_PROJECT_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY}
+      LANGFUSE_INIT_PROJECT_SECRET_KEY: ${LANGFUSE_SECRET_KEY}
+      LANGFUSE_INIT_USER_EMAIL: demo@example.com
+      LANGFUSE_INIT_USER_PASSWORD: ${LANGFUSE_USER_PASSWORD}
+
+  langfuse-worker:
+    image: docker.langfuse.com/langfuse/langfuse-worker:4.94.0
+    depends_on: *deps
+    environment: *env
+
+  langfuse-postgres:
+    image: postgres:17
+    environment: { POSTGRES_PASSWORD: "${LANGFUSE_DB_PASSWORD}", TZ: UTC, PGTZ: UTC }
+    healthcheck: { test: [CMD-SHELL, pg_isready -U postgres], interval: 3s, retries: 20 }
+    volumes: ["langfuse-postgres:/var/lib/postgresql/data"]
+
+  langfuse-clickhouse:
+    image: clickhouse/clickhouse-server:26.3.62.3
+    user: "101:101"
+    environment:
+      CLICKHOUSE_DB: default
+      CLICKHOUSE_USER: clickhouse
+      CLICKHOUSE_PASSWORD: ${LANGFUSE_DB_PASSWORD}
+    healthcheck:
+      test: wget --no-verbose --tries=1 --spider http://localhost:8123/ping || exit 1
+      interval: 5s
+      retries: 20
+    volumes: ["langfuse-clickhouse:/var/lib/clickhouse"]
+
+  langfuse-redis:
+    image: redis:7
+    command: ["--requirepass", "${LANGFUSE_DB_PASSWORD}", "--maxmemory-policy", "noeviction"]
+
+  langfuse-minio:
+    image: cgr.dev/chainguard/minio
+    entrypoint: sh
+    command: -c 'mkdir -p /data/langfuse && minio server --address ":9000" /data'
+    environment: { MINIO_ROOT_USER: minio, MINIO_ROOT_PASSWORD: "${LANGFUSE_DB_PASSWORD}" }
+    volumes: ["langfuse-minio:/data"]
+
+volumes:
+  langfuse-postgres:
+  langfuse-clickhouse:
+  langfuse-minio:

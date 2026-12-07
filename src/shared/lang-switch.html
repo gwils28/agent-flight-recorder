@@ -1,0 +1,12 @@
+<script>
+// Point the language link to the same page in the other language.
+(function () {
+  var link = document.getElementById("lang-switch");
+  if (!link) return;
+  var path = window.location.pathname;
+  var m = path.match(/\/(fr|en)\//);
+  if (!m) return;
+  var other = m[1] === "fr" ? "/en/" : "/fr/";
+  link.setAttribute("href", path.replace(/\/(fr|en)\//, other) + window.location.hash);
+})();
+</script>

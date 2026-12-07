@@ -1,0 +1,22 @@
+{
+  "dataset": "Algorithm-Generated",
+  "n": 126,
+  "mean_steps": 8.7,
+  "coverage": 0.714,
+  "symptom_is_cause": 0.127,
+  "symptom_is_cause_ci95": [
+    0.08,
+    0.196
+  ],
+  "symptom_within_1": 0.397,
+  "cause_in_window_3": 0.556,
+  "step_ceiling_by_window": {
+    "1": 0.683,
+    "3": 0.841,
+    "5": 0.921,
+    "10": 1.0
+  },
+  "symptom_before_cause": 0.341,
+  "median_lag_steps": 1,
+  "ms_per_trajectory": 0.153
+}

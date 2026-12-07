@@ -1,0 +1,9 @@
+FROM python:3.12-slim
+WORKDIR /app
+COPY pyproject.toml README.md ./
+COPY src/flightrec src/flightrec
+RUN pip install --no-cache-dir . && useradd --uid 10001 vault && mkdir /data && chown vault /data
+USER vault
+VOLUME /data
+ENV VAULT_DB=/data/vault.db
+CMD ["flightrec", "vault"]

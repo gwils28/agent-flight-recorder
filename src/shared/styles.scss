@@ -1,0 +1,27 @@
+/*-- scss:defaults --*/
+$primary: #257de0;
+$link-color: #1b64be;
+$body-color: #191919;
+$font-size-root: 17px;
+$code-block-bg: #f7f9fc;
+
+/*-- scss:rules --*/
+.callout { border-radius: 6px; }
+.tldr {
+  border-left: 4px solid $primary;
+  background: #f3f8fe;
+  padding: 0.8rem 1.1rem;
+  margin: 1rem 0 1.5rem;
+  border-radius: 4px;
+}
+.kpi-row { display: flex; gap: 1rem; flex-wrap: wrap; margin: 1rem 0; }
+.kpi {
+  flex: 1 1 140px;
+  border: 1px solid #e7e7e7;
+  border-radius: 6px;
+  padding: 0.7rem 0.9rem;
+}
+.kpi .value { font-size: 1.6rem; font-weight: 700; }
+.kpi .label { color: #666666; font-size: 0.85rem; }
+table { font-size: 0.92rem; }
+figure img { max-width: 100%; }

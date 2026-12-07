@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Agent reliability & evaluation</title>
+  <style>
+    body { font-family: system-ui, sans-serif; color: #191919; display: grid; place-items: center;
+           min-height: 100vh; margin: 0; background: #f9f9f9; }
+    main { text-align: center; max-width: 34rem; padding: 2rem; }
+    a { display: inline-block; margin: 0.5rem; padding: 0.7rem 1.4rem; border-radius: 6px;
+        background: #257de0; color: #fff; text-decoration: none; font-weight: 600; }
+    p { color: #666666; }
+  </style>
+  <script>
+    // Send French-speaking browsers to /fr/, everyone else to /en/, unless they chose.
+    if (!location.hash) {
+      var fr = (navigator.language || "").toLowerCase().indexOf("fr") === 0;
+      location.replace(fr ? "fr/" : "en/");
+    }
+  </script>
+</head>
+<body>
+  <main>
+    <h1>Agent reliability &amp; evaluation</h1>
+    <p>Offline eval harness, LLM-as-judge, guardrails and drift monitoring for LLM agents.</p>
+    <a href="en/">English</a><a href="fr/">Français</a>
+  </main>
+</body>
+</html>

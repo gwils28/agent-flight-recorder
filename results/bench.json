@@ -1,0 +1,9 @@
+{
+  "trajectories": 10000,
+  "traces": 10000,
+  "spans": 60000,
+  "incomplete_traces": 0,
+  "wrong_tenant_spans": 0,
+  "overhead_ms_p50": 0.0143,
+  "overhead_ms_p95": 0.0206
+}
