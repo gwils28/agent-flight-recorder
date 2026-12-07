@@ -6,6 +6,8 @@ Un cours pratique, adossé à un système qui fonctionne, sur l'observabilité d
 une trajectoire avec OpenTelemetry GenAI, échantillonner sans fausser ses statistiques, trouver
 l'étape fautive et prouver la cause par rejeu contrefactuel.
 
+**[Lire le cours en ligne](https://gwils28.github.io/agent-flight-recorder/fr/)**
+
 ## Commencer
 
 ```bash

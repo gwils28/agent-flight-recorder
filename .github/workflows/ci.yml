@@ -19,6 +19,7 @@ jobs:
       - run: make validate
 
   docs:
+    if: github.event_name == 'pull_request' # on main, pages.yml builds the site
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

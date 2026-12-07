@@ -8,6 +8,8 @@ lang: en
 website:
   title: "Agent Flight Recorder"
   description: "Trace, sample, localize and replay LLM agent trajectories"
+  site-url: https://gwils28.github.io/agent-flight-recorder/en/
+  repo-url: https://github.com/gwils28/agent-flight-recorder
   page-navigation: true
   search: true
   navbar:
@@ -15,6 +17,9 @@ website:
       - text: "Français"
         href: ../fr/index.html
         id: lang-switch
+      - icon: github
+        href: https://github.com/gwils28/agent-flight-recorder
+        aria-label: GitHub
   sidebar:
     style: docked
     contents:

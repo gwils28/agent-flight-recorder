@@ -6,6 +6,8 @@ A hands-on course, with a working system, on observability for LLM agents: trace
 OpenTelemetry GenAI, sample without biasing your statistics, find the faulty step, and prove the
 cause by counterfactual replay.
 
+**[Read the course online](https://gwils28.github.io/agent-flight-recorder/en/)**
+
 ## Start here
 
 ```bash
