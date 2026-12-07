@@ -1,0 +1,81 @@
+---
+title: "Exploiter"
+---
+
+::: {.tldr}
+**Objectifs.** Lancer la stack, savoir quoi surveiller, réagir à une saturation et utiliser Langfuse à bon escient.
+:::
+
+## Lancer et vérifier
+
+```bash
+make up            # crée .env avec des secrets aléatoires, puis démarre la stack
+make e2e           # 5 000 trajectoires, échoue si une cible est manquée
+make up-langfuse   # ajoute la vue LLM (environ 3 Go d'images)
+make down          # arrête, conserve les données
+```
+
+| Service | Adresse | Rôle |
+|---|---|---|
+| Grafana | <http://localhost:3300> | dashboard et exploration des traces |
+| Prometheus | <http://localhost:9095> | métriques exactes et alertes |
+| Langfuse | <http://localhost:3301> | vue LLM : `demo@example.com`, mot de passe dans `.env` |
+| Vault | `localhost:4319` | contenu, avec jeton de lecture |
+
+Pour enquêter sur une trace : `uv run --env-file .env flightrec incident <trace_id>`.
+
+## Les attributs maison
+
+| Attribut | Posé par | Sert à |
+|---|---|---|
+| `tenant.id` | l'instrumentation | facturation, isolation |
+| `agent.risk_tier` | `@agent(risk_tier=...)` | conserver les actions sensibles |
+| `debug.force_keep` | les détecteurs en ligne | conserver les traces suspectes |
+| `flightrec.detectors` | les détecteurs en ligne | dire pourquoi |
+| `sampling.weight` | le Collector | redresser les statistiques |
+
+## Surveiller la télémétrie elle-même
+
+| Alerte | Signification | Premier réflexe |
+|---|---|---|
+| `SdkDropsSpans` | les agents perdent des spans | le Collector répond-il ? agrandir la file |
+| `TracesEvictedBeforeDecision` | poids faux, traces perdues | augmenter `num_traces` ou les répliques |
+| `CollectorRefusesSpans` | mémoire saturée | voir le runbook |
+| `CollectorExportFailures` | un backend est en panne | vérifier Tempo, le vault, Langfuse |
+| `SpansWithoutTenant` | coût non attribuable | trouver le service par `job` |
+
+## Runbook : Collector saturé
+
+**Principe : l'agent continue.** L'export est asynchrone et la file est bornée. Quand elle déborde, des spans sont perdus et comptés, mais aucune requête n'est bloquée.
+
+1. **Confirmer.** `CollectorRefusesSpans` est-elle active ? Sur quel étage ?
+2. **Soulager.** Ajouter des répliques d'échantillonnage. Le routage est redistribué : les traces en cours peuvent être coupées pendant `decision_wait`.
+3. **Réduire si besoin.** Baisser `baseline`, **et** ajuster `sampling.weight` dans le même changement. Un test refuse l'incohérence.
+4. **Ne jamais** désactiver le nettoyage ou le masquage pour gagner du débit.
+5. **Après coup.** Noter la période : ses statistiques repondérées sont inutilisables. Les métriques de l'étage 1 ne le sont que si cet étage n'a rien refusé.
+
+## FinOps
+
+Facture depuis **Prometheus** (100 % du trafic), jamais depuis Langfuse ou Tempo, qui ne voient que les traces conservées. Rapproche chaque mois ce total de la facture du fournisseur, avec un écart cible sous 1 % par tenant. Les prix du dashboard sont des valeurs de démonstration.
+
+## Langfuse : ce que nous avons constaté
+
+Testé ici avec le serveur 4.94.0, derrière le Collector :
+
+- **Réussi :** les spans `gen_ai.*` deviennent des objets `AGENT`, `GENERATION` et `TOOL`, la conversation devient une session, et les jetons ne sont comptés que sur les générations.
+- **Piège :** les volumes et les coûts affichés portent sur les traces **échantillonnées**, sans tenir compte du poids.
+- **Piège :** l'ingestion est en HTTP uniquement, pas en gRPC.
+- **Piège :** la v4 a retiré d'anciennes API de lecture, comme `GET /api/public/traces`.
+- **Coût d'exploitation :** PostgreSQL, ClickHouse, Redis et un stockage S3.
+
+**Verdict :** à adopter comme vue LLM, derrière un Collector, jamais en direct depuis les agents.
+
+## Avant la production
+
+- [ ] mTLS entre les composants (la démo est en clair sur un réseau Docker)
+- [ ] découverte des répliques avec le resolver `k8s`
+- [ ] vault sur PostgreSQL ou S3 avec KMS, et rotation des clés
+- [ ] lecteurs du vault authentifiés par SSO
+- [ ] `DECISION_WAIT=60s`, au-dessus du P99 de durée d'un segment
+- [ ] test de charge au pic réel : non réalisé ici
+- [ ] coût total de la télémétrie mesuré, cible de 3 % de l'inférence : non mesuré ici

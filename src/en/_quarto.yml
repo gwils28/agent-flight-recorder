@@ -1,0 +1,48 @@
+project:
+  type: website
+  output-dir: ../../en
+  resources: [shared/]
+
+lang: en
+
+website:
+  title: "Agent Flight Recorder"
+  description: "Trace, sample, localize and replay LLM agent trajectories"
+  page-navigation: true
+  search: true
+  navbar:
+    right:
+      - text: "Français"
+        href: ../fr/index.html
+        id: lang-switch
+  sidebar:
+    style: docked
+    contents:
+      - index.qmd
+      - section: "1. Observe"
+        contents: [traces-101.qmd, instrumentation.qmd, lab.qmd]
+      - section: "2. Collect"
+        contents: [pipeline.qmd, sampling.qmd, governance.qmd]
+      - section: "3. Explain"
+        contents: [localization.qmd, replay.qmd]
+      - section: "4. Operate"
+        contents: [operations.qmd, decisions.qmd]
+      - section: "Reference"
+        contents: [glossary.qmd, references.qmd]
+  page-footer:
+    left: "Wilson Goma, 2026. MIT License."
+
+format:
+  html:
+    theme: [cosmo, shared/styles.scss]
+    toc: true
+    toc-depth: 3
+    code-copy: true
+    code-overflow: wrap
+    fig-align: center
+    mermaid: { theme: neutral }
+    include-after-body: shared/lang-switch.html
+
+execute:
+  warning: false
+  freeze: false

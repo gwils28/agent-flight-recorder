@@ -1,0 +1,157 @@
+---
+title: "Instrumenter sans mentir"
+---
+
+::: {.tldr}
+**Objectifs.** Comprendre les six erreurs qui rendent une télémétrie d'agent trompeuse, le mécanisme Python derrière chacune, et la façon de les corriger.
+:::
+
+Sans trace, tu ignores ce que l'agent a fait. Avec une trace fausse, tu crois le savoir, ce qui est pire.
+
+| | Erreur | Conséquence |
+|---|---|---|
+| A | Contexte perdu entre threads | Les outils disparaissent de la trajectoire |
+| B | Tenant dans une variable globale | Un client voit les données d'un autre |
+| C | Contenu capturé par défaut | Des données personnelles partent dans l'APM |
+| D | Jetons additionnés partout | La facture double |
+| E | Nouvelles tentatives dans un seul span | La saturation du quota est invisible |
+| F | Échéance non transmise | L'outil travaille pour un client déjà parti |
+
+## A et B : le contexte et les threads
+
+OpenTelemetry range le span courant dans une `ContextVar`. C'est une variable dont la valeur dépend du **contexte d'exécution** : deux requêtes simultanées ont chacune la leur. Mais un thread pris dans un pool ne reçoit pas automatiquement le contexte de l'appelant.
+
+```{python}
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import ContextVar, copy_context
+from flightrec.i18n import number, set_lang, t
+set_lang("fr")
+
+tenant = ContextVar("tenant", default="unknown")
+tenant.set("acme")
+
+with ThreadPoolExecutor() as pool:
+    print(t("msg.no_copy"), pool.submit(tenant.get).result())
+    print(t("msg.copy"), pool.submit(copy_context().run, tenant.get).result())
+```
+
+Une seule ligne, `copy_context().run`, transporte à la fois le span parent, le tenant et l'échéance. Il faut **une copie par tâche** : un même contexte ne peut pas être utilisé par deux threads en même temps.
+
+Et la variable globale ? Elle fonctionne en développement, où il n'y a qu'une requête à la fois :
+
+```{mermaid}
+sequenceDiagram
+  participant A as Requête Acme
+  participant G as Variable globale
+  participant B as Requête Globex
+  A->>G: tenant = acme
+  B->>G: tenant = globex
+  A->>G: lire le tenant
+  G-->>A: globex (fuite)
+```
+
+::: {.callout-note}
+## Entre processus
+Le contexte voyage dans l'en-tête HTTP `traceparent` (ou dans `_meta` pour un appel MCP), et le tenant dans le `baggage`. Attention : le baggage suit les appels sortants. N'y mets jamais de secret, et ne l'envoie pas à un tiers. Voir `inject` et `remote_parent`.
+:::
+
+## C : le contenu est une donnée réglementée
+
+Par défaut, rien n'est capturé. Avec `OTEL_INSTRUMENTATION_GENAI_CAPTURE_CONTENT=SPAN_ONLY`, le contenu est écrit, mais **masqué d'abord** :
+
+```{python}
+from flightrec.redact import redacted_json
+print(redacted_json({"message": "I am jane.doe@acme.com", "card": 4111111111111111}))
+```
+
+Deux détails comptent :
+
+- **Masquer avant de sérialiser.** Une regex appliquée à du JSON déjà sérialisé peut casser une séquence d'échappement.
+- **Les exceptions parlent trop.** Par défaut, le SDK enregistre le message et la pile d'appels, qui contiennent souvent des données personnelles. Ici, seul `error.type` est gardé.
+
+## D : ne compter que l'inférence
+
+```{python}
+from flightrec import semconv as sc
+from flightrec.course import capture, print_tree
+from flightrec.demo import BACKENDS, Backend, MockLLM, support_agent
+from flightrec.finops import cost_by_tenant
+
+with capture() as spans:
+    support_agent("My VPN is down", MockLLM(), tenant="acme")
+
+attributes = [s.attributes for s in spans]
+naive = sum(a.get(sc.INPUT_TOKENS, 0) * 0.25e-6 + a.get(sc.OUTPUT_TOKENS, 0) * 2e-6 for a in attributes)
+print(t("msg.cost_ratio"), number(naive / cost_by_tenant(attributes)["acme"]))
+```
+
+## E : un span par tentative
+
+```{python}
+with capture() as spans:
+    support_agent("My VPN is down", MockLLM(fail_first=2), tenant="acme")
+print_tree(spans, sc.RETRY_ATTEMPT, sc.ERROR_TYPE)
+```
+
+Les deux échecs sont visibles, avec leur durée. Tu peux maintenant tracer le taux de 429 et voir venir la saturation.
+
+## F : l'échéance voyage avec la requête
+
+Python ne sait pas tuer un thread. `future.result(timeout=...)` rend la main, mais le thread continue de consommer. La seule vraie solution est **coopérative** : l'outil consulte le temps restant.
+
+```{python}
+import time
+BACKENDS["slow"] = Backend(slow_s=10)  # the tool wants 10 s
+start = time.monotonic()
+with capture() as spans:
+    try:
+        support_agent("My VPN is down", MockLLM(), tenant="acme", run_id="slow", deadline_s=0.2)
+    except Exception as exc:
+        print(t("msg.stopped", error=type(exc).__name__, s=number(time.monotonic() - start)), "\n")
+print_tree(spans, sc.ERROR_TYPE, sc.DETECTORS)
+```
+
+En pratique, passe `remaining()` comme `timeout` de chaque appel HTTP ou SQL fait par un outil.
+
+## Bonus : des détecteurs en ligne
+
+La racine porte l'attribut `flightrec.detectors=('deadline',)`. Pendant l'exécution, des règles simples surveillent les boucles d'outils, le budget de jetons, l'échéance et les tentatives épuisées. Elles ont deux effets :
+
+1. **agir tout de suite** : au troisième appel identique, la boucle est coupée ;
+2. **forcer la conservation** de la trace, avec `debug.force_keep`.
+
+Le moment est important. Le marquage doit se faire **avant** la décision d'échantillonnage. Un analyseur branché en aval du Collector ne verrait que les traces déjà conservées.
+
+## Combien ça coûte ?
+
+```{python}
+#| echo: false
+from flightrec.course import result
+b = result("bench")
+print(t("msg.bench", n=b["trajectories"], spans=b["spans"], wrong=b["wrong_tenant_spans"]))
+print(t("msg.overhead", ms=number(b["overhead_ms_p95"], 3)))
+```
+
+Mesure faite sur un poste de développement, sans capture de contenu.
+
+## Exercices
+
+**1.** Pourquoi lire la variable d'environnement de capture à chaque appel, et non à l'import du module ?
+
+::: {.callout-tip collapse="true"}
+## Corrigé
+Une valeur lue à l'import est figée pour toute la vie du processus. Lue à chaque appel, elle peut être changée à chaud par le programme, et les tests peuvent vérifier les deux modes.
+:::
+
+**2.** Un collègue propose `tenant.id` en argument de chaque fonction plutôt qu'une `ContextVar`. Est-ce faux ?
+
+::: {.callout-tip collapse="true"}
+## Corrigé
+Non, c'est même plus explicite. Mais il faut modifier toutes les signatures, y compris celles des bibliothèques tierces, et un seul oubli suffit. La `ContextVar` couvre tout ce qui s'exécute dans la requête.
+:::
+
+## À retenir
+
+- `copy_context().run` règle A et B d'un coup.
+- Capture désactivée par défaut, masquage avant écriture, jamais de message d'exception.
+- Un span par tentative, un coût par inférence, une échéance pour tous.

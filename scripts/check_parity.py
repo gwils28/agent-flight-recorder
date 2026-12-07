@@ -2,6 +2,7 @@
 
 Fails (exit 1) when:
 * a source page exists in one language and not in the other;
+* the Python cells of a page differ between languages (only ``set_lang`` may change);
 * a page with Python cells does not call ``set_lang`` with its own language;
 * a rendered page exists in ``fr/`` and not in ``en/`` (or the reverse);
 * the root READMEs do not link to each other;
@@ -15,6 +16,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+CELL = re.compile(r"^```{python}\n.*?^```$", re.M | re.S)
 SOURCE_SUFFIXES = {".qmd", ".md", ".ipynb"}
 
 
@@ -42,6 +44,14 @@ def check_sources(errors: list[str]) -> int:
             text = path.read_text(encoding="utf-8")
             if "```{python}" in text and f'set_lang("{lang}")' not in text:
                 errors.append(f'src/{lang}/{name}: python cells without set_lang("{lang}")')
+    for name in sorted(n for n in fr & en if n.endswith(".qmd")):
+        cells = [
+            [c.replace(f'set_lang("{lang}")', "set_lang()") for c in CELL.findall(text)]
+            for lang in ("fr", "en")
+            for text in [(ROOT / "src" / lang / name).read_text(encoding="utf-8")]
+        ]
+        if cells[0] != cells[1]:
+            errors.append(f"{name}: code cells differ between fr and en")
     return len(fr & en)
 
 

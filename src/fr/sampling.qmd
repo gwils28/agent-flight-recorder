@@ -1,0 +1,97 @@
+---
+title: "Échantillonner sans biais"
+---
+
+::: {.tldr}
+**Objectifs.** Comprendre pourquoi un stockage échantillonné ment sur les taux, le corriger avec l'estimateur de Horvitz-Thompson, et savoir combien de fois rejouer un bug rare.
+:::
+
+## L'énigme
+
+Ton dashboard affiche 28 % d'échecs. Le support client en constate 2 %. Qui a raison ?
+
+**L'intuition.** Compter les échecs dans le stockage revient à estimer la part de malades dans un pays en interrogeant une salle d'urgences. On y a gardé *tous* les malades, mais seulement 5 % des bien-portants.
+
+## Le calcul
+
+La trace $i$ est conservée avec une probabilité $\pi_i$ qui dépend de son issue : 1 pour un échec ou une trace lente, 0,05 sinon. Chaque trace conservée en **représente** donc $1/\pi_i$ : 1 pour un échec, 20 pour un succès ordinaire.
+
+L'estimateur de Horvitz-Thompson pondère chaque trace par ce poids $w_i = 1/\pi_i$ :
+
+$$\hat{p} = \frac{\sum_{i \in S} w_i \, e_i}{\sum_{i \in S} w_i}, \qquad e_i = 1 \text{ si la trace } i \text{ est en échec}$$
+
+**À la main.** Sur 1 000 traces, 20 sont en échec. On garde les 20 échecs et environ 49 des 980 succès.
+
+- Naïf : 20 / 69 = **29 %**.
+- Repondéré : (20 × 1) / (20 × 1 + 49 × 20) = 20 / 1 000 = **2 %**.
+
+## La simulation
+
+Un million de trajectoires, dont 2 % d'échecs :
+
+```{python}
+from flightrec.course import plot_bias, plot_replays
+from flightrec.i18n import percent, set_lang, t
+from flightrec.sampling import replays_needed, simulate
+set_lang("fr")
+
+study = simulate()
+plot_bias(study)
+print(t("msg.stored"), percent(study.stored))
+```
+
+Avec 7 % du volume, les valeurs repondérées retrouvent la réalité. Une alerte branchée sur les valeurs naïves sonnerait en permanence.
+
+## D'où vient le poids en production ?
+
+Le Collector note la règle qui a conservé la trace (option `recordpolicy`), puis écrit `sampling.weight` : 20 pour `baseline`, 1 pour les autres. Le poids voyage avec la trace jusqu'à Tempo.
+
+Le taux repondéré reste une **estimation**. Son erreur type relative vaut environ $\sqrt{19/n}$ pour $n$ trajectoires envoyées, soit 6 % avec 5 000. C'est pourquoi le test de bout en bout tolère un écart de trois erreurs types.
+
+## Trois cas où la théorie casse
+
+1. **Le poids est faux.** Si la mémoire sature, des traces sont évincées avant la décision. Aucun poids n'en tient compte. D'où l'alerte `TracesEvictedBeforeDecision`.
+2. **L'échec est silencieux.** Notre agent qui réinitialise le mot de passe finit en `OK` : il n'a que 5 % de chances d'être conservé, et le taux d'erreur l'ignore.
+3. **Les tirages ne sont pas indépendants.** Rejouer 99 fois sur un cache identique revient à rejouer une fois.
+
+## Combien de fois rejouer un bug rare ?
+
+Un bug survient avec une probabilité $p$ à chaque exécution. La probabilité de ne **jamais** le voir en $n$ essais est $(1-p)^n$. Pour qu'elle passe sous 5 % :
+
+$$n \ge \frac{\ln 0{,}05}{\ln(1-p)}$$
+
+```{python}
+plot_replays()
+print(t("replays.point", n=replays_needed(0.03)))
+```
+
+« J'ai relancé cinq fois, ça passe » : avec un bug à 3 %, il y avait 86 % de chances de ne rien voir.
+
+## Exercices
+
+**1.** On passe `baseline` de 5 % à 1 %. Quel est le nouveau poids ? Qu'y gagne-t-on, qu'y perd-on ?
+
+::: {.callout-tip collapse="true"}
+## Corrigé
+Poids 100. On stocke moins, mais chaque succès conservé pèse plus lourd : l'estimation devient plus bruitée (erreur type relative proche de $\sqrt{99/n}$). Et un échec silencieux n'a plus que 1 % de chances d'être conservé.
+:::
+
+**2.** (Entretien) Pourquoi ne pas simplement calculer le taux d'échec avant l'échantillonnage ?
+
+::: {.callout-tip collapse="true"}
+## Corrigé
+C'est ce qu'il faut faire pour les dashboards et les alertes : les métriques de l'étage 1 sont exactes. Le poids sert aux questions **imprévues**, posées après coup sur les traces stockées, par exemple « quel taux d'échec pour les conversations qui appellent `get_incidents` deux fois ? ».
+:::
+
+**3.** Un tenant affiche 0 échec sur 40 traces stockées, toutes issues de `baseline`. Peut-on conclure que son agent est fiable ?
+
+::: {.callout-tip collapse="true"}
+## Corrigé
+Pour les erreurs **techniques**, oui : elles sont toutes conservées, donc leur absence est informative. Pour les mauvaises réponses en statut `OK`, non : il faudrait évaluer la qualité de ces 40 réponses.
+:::
+
+## À retenir
+
+- Un stockage échantillonné selon l'issue est biaisé **par construction**.
+- Poids = 1 / probabilité de conservation, écrit sur chaque trace.
+- Métriques exactes pour les alertes, poids pour l'exploration.

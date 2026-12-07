@@ -1,0 +1,72 @@
+---
+title: "The agent's black box"
+subtitle: "Trace a trajectory, sample without lying, find the faulty step"
+---
+
+::: {.tldr}
+**In short.** An agent in production is a non-deterministic distributed system. This course builds, step by step, the telemetry that answers four questions about a past run: what did it do, what did it cost, where did it go wrong, and can we prove it?
+:::
+
+## The running example
+
+A SaaS company runs IT support agents for 120 customers (the *tenants*). One Monday, a user writes: "My VPN is down". The agent checks the knowledge base, the account and the open incidents, then **resets the password**. But the VPN was down for everyone.
+
+Why did the agent do that? We will follow this incident from chapter to chapter, until we can demonstrate its cause.
+
+```{mermaid}
+flowchart LR
+  A["Observe<br/>reliable spans"] --> B["Collect<br/>keep the right traces"]
+  B --> C["Localize<br/>form a hypothesis"]
+  C --> D["Replay<br/>prove it"]
+  D -. "new rule" .-> A
+```
+
+## Path
+
+| Chapter | Question | Time |
+|---|---|---|
+| [Traces from scratch](traces-101.qmd) | What are a span, a trace, a `gen_ai.*` attribute? | 20 min |
+| [Instrument without lying](instrumentation.qmd) | What are the six classic mistakes? | 40 min |
+| [Lab: the six bugs](lab.qmd) | Can you fix them? | 2 h |
+| [The pipeline](pipeline.qmd) | What does the Collector do, and in which order? | 40 min |
+| [Sample without bias](sampling.qmd) | Why does the dashboard say 28% failures instead of 2%? | 40 min |
+| [Govern the content](governance.qmd) | Where do prompts go, and who can read them? | 25 min |
+| [Localize the fault](localization.qmd) | Rules or an LLM judge? | 40 min |
+| [Replay to prove](replay.qmd) | How does a hypothesis become a cause? | 40 min |
+| [Operate](operations.qmd) | What if the Collector is overloaded? | 25 min |
+| [Architecture decisions](decisions.qmd) | Which trade-offs, and when to change them? | 15 min |
+
+**Prerequisites:** Python (functions, threads) and basic probability. No OpenTelemetry knowledge is needed.
+
+**Method:** the code shown in the chapters runs every time the site is built. Exercises have a folded solution: try first, unfold later.
+
+## Get started
+
+```bash
+make install   # Python environment
+make test      # tests, no network and no LLM
+make lab       # the exercise: 6 failures at first, your turn
+make up        # Collectors, Tempo, Prometheus, Grafana, vault (Docker)
+make e2e       # sends 5,000 trajectories and checks every store
+```
+
+## What is measured, and what is not
+
+Here is the output of `make e2e` on the full Docker stack:
+
+```{python}
+#| echo: false
+#| output: asis
+from flightrec.course import e2e_table
+from flightrec.i18n import set_lang
+set_lang("en")
+e2e_table()
+```
+
+::: {.callout-important}
+## Known limits
+- The demo agent and its LLM are **simulated**.
+- The rule-based detectors are measured on the **real** Who&When data.
+- The LLM-based localizer has **not been evaluated with a real model yet**. Its only figures come from a mock judge, which validates the harness and nothing else.
+- The TRAIL replay is coded and tested on a synthetic example, not on the real dataset, whose access is restricted.
+:::

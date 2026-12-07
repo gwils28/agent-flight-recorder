@@ -1,0 +1,102 @@
+---
+title: "Govern the content"
+---
+
+::: {.tldr}
+**Goals.** Separate metadata from content, understand the three safety nets, and be able to answer a data protection officer (DPO).
+:::
+
+## Two kinds of data
+
+| | Metadata | Content |
+|---|---|---|
+| Examples | duration, tokens, tool, status | prompts, answers, tool arguments |
+| Sensitivity | low | high: personal data, secrets |
+| Store | Tempo, Langfuse | encrypted vault |
+| Retention | 30 days | 7 days |
+| Access | technical teams | by name, and logged |
+
+The `trace_id` joins them. You can investigate widely on metadata, and open the content only when needed.
+
+## Three nets
+
+```{mermaid}
+flowchart LR
+  A["1. In the agent<br/>capture off,<br/>masking before writing"] --> B["2. In the Collector<br/>removal or<br/>second masking"] --> C["3. In the vault<br/>encryption, expiry,<br/>access log"]
+```
+
+The second net protects against a badly instrumented service. `make e2e` checks it with a "leaky client" that sends raw personal data in the content, the status and an exception: none survives.
+
+::: {.callout-warning}
+## What regexes do not see
+They detect formats: e-mails, IBANs, cards. They miss **names**, addresses and health information in free text. Masked content is therefore still personal data. For a regulated tenant, leave capture off or add a named-entity detector.
+:::
+
+## The vault in action
+
+```{python}
+import os
+from cryptography.fernet import Fernet
+from opentelemetry.exporter.otlp.proto.common.trace_encoder import encode_spans
+from flightrec import semconv as sc
+from flightrec.course import capture
+from flightrec.demo import MockLLM, support_agent
+from flightrec.i18n import set_lang, t
+from flightrec.vault import Vault, parse_otlp
+set_lang("en")
+
+os.environ[sc.CAPTURE_ENV] = "SPAN_ONLY"
+with capture() as spans:
+    support_agent("I am jane.doe@acme.com, my VPN is down", MockLLM(),
+                  tenant="acme", conversation_id="conv-42")
+
+vault = Vault(":memory:", Fernet.generate_key())
+vault.store(parse_otlp(encode_spans(spans).SerializeToString()))
+trace_id = f"{spans[0].context.trace_id:032x}"
+
+first_chat = next(s for s in vault.read(trace_id, reader="alice") if sc.INPUT_MESSAGES in s.attributes)
+print(first_chat.attributes[sc.INPUT_MESSAGES])
+print(t("msg.erased"), vault.erase("conv-42", reader="dpo"))
+print(t("msg.after_erase"), vault.read(trace_id, reader="alice"))
+for reader, action, _, rows in vault.audit_log():
+    print(t("msg.audit"), f"{reader:<6}{action:<7}{rows} span(s)")
+```
+
+Erasure relies on `gen_ai.conversation.id`, present on **every** span. Without it, a person's data could not be found.
+
+## Record of processing template (GDPR, article 30)
+
+Complete and validate it with your DPO: this is not legal advice.
+
+| Item | Proposal |
+|---|---|
+| Purpose | diagnosis of agent incidents, audit of risky actions |
+| Legal basis | to be set with the DPO (often legitimate interest) |
+| Data subjects | end users of the support service |
+| Data | masked messages and tool arguments, conversation identifier |
+| Recipients | on-call staff and authorized developers, logged access |
+| Retention | 7 days (content), 30 days (metadata) |
+| Security | application-level encryption, one token per reader, internal network |
+| Erasure | `DELETE /conversations/<id>`; plan for backups too |
+
+## Exercises
+
+**1.** The localizer sends trajectory excerpts to an external LLM. What is the risk, and the countermeasure?
+
+::: {.callout-tip collapse="true"}
+## Solution
+Content leaves your perimeter. `localize_trace` therefore refuses an external model for regulated tenants and requires a self-hosted one. Likewise, the LLM's written reason is never published to Langfuse: it could quote the content we just removed.
+:::
+
+**2.** The access log keeps the identifier of an erased conversation. Is that a problem?
+
+::: {.callout-tip collapse="true"}
+## Solution
+It is a trade-off to document: you must be able to prove the erasure. Use opaque identifiers, never an e-mail address, and set a retention period for the log.
+:::
+
+## Key takeaways
+
+- Metadata widely accessible; content rare, encrypted and short-lived.
+- Three independent nets, tested separately.
+- Masked does not mean anonymous.

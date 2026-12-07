@@ -1,0 +1,125 @@
+---
+title: "Replay to prove"
+---
+
+::: {.tldr}
+**Goals.** Replay a trajectory deterministically, test a cause with a counterfactual, and understand why a control arm is essential.
+:::
+
+## The principle
+
+The vault kept the outputs of the LLM and the tools. So we rerun the agent's **real code** and feed it those recordings. Then we ask the causal question: "had this tool answered differently, would the failure have happened?"
+
+```{mermaid}
+flowchart TD
+  V[(Vault)] --> F{"1. Faithful replay:<br/>is the failure back?"}
+  F -- no --> N["Not reproducible"]
+  F -- yes --> T["2. Control<br/>same restart point,<br/>original result"]
+  F -- yes --> C["3. Counterfactual<br/>same restart point,<br/>corrected result"]
+  T --> D{"Control fails,<br/>counterfactual never?"}
+  C --> D
+  D -- yes --> K["Cause confirmed"]
+  D -- no --> X["Not confirmed"]
+```
+
+## Monday's incident, finally explained
+
+```{python}
+import os
+from opentelemetry.exporter.otlp.proto.common.trace_encoder import encode_spans
+from flightrec import semconv as sc
+from flightrec.course import capture, verdict_table
+from flightrec.demo import BACKENDS, VPN_OUTAGE, Backend, MockLLM, is_failure, support_agent
+from flightrec.i18n import set_lang, t
+from flightrec.replay import Recording, confirm, replay
+from flightrec.vault import parse_otlp
+set_lang("en")
+
+os.environ[sc.CAPTURE_ENV] = "SPAN_ONLY"
+BACKENDS["monday"] = Backend(stale_cache=True)
+with capture() as spans:
+    support_agent("My VPN is down", MockLLM(), tenant="acme", run_id="monday")
+recording = Recording.from_spans(parse_otlp(encode_spans(spans).SerializeToString()))
+
+def run(message, llm):
+    return support_agent(message, llm, tenant="replay")
+
+print(t("msg.faithful"), replay(run, recording))
+```
+
+The replay reproduces the mistake, although the incident system works again. So the real tools were not called. Let us now test each tool as a suspect:
+
+```{python}
+#| output: asis
+fixes = {
+    "search_kb": {"article": "none"},
+    "get_account": {"status": "locked"},
+    "get_incidents": VPN_OUTAGE,
+}
+verdict_table({
+    call.name: confirm(run, recording, call.span_id, fixes[call.name], MockLLM, is_failure)
+    for call in recording.tools
+})
+```
+
+Only the correction of `get_incidents` removes the failure. **Cause confirmed**: the tool read a stale cache. The fix belongs in the tool, not in the prompt.
+
+## Why a control arm?
+
+Imagine an LLM that is wrong only one time in twenty. You fix anything at all, rerun, and the failure is gone. You claim victory, wrongly: it would have gone **without** your fix.
+
+The control restarts from the same point with the original result. A cause is confirmed only if the control fails clearly more often than the counterfactual. Fisher's exact test quantifies it. With 5 runs per arm, 5 failures against 0:
+
+$$p = \frac{\binom{5}{5}\binom{5}{0}}{\binom{10}{5}} = \frac{1}{252} \approx 0.004$$
+
+```{python}
+from flightrec.replay import fisher_one_sided
+from flightrec.i18n import number
+for control in (5, 4, 3, 2):
+    print(t("msg.fisher", control=control, p=number(fisher_one_sided(control, 0, 5), 3)))
+```
+
+At the 5% level, the control needs at least 4 failures out of 5. For a rarer failure, increase `runs`.
+
+## Safeguards
+
+- **No side effects.** During a replay, `@tool` never calls the real function. A refund is not sent twice.
+- **No invention.** If the agent asks for a call that was never recorded, the replay stops with `ReplayDivergence`.
+- **Failures are replayed too**, with their original `error.type`.
+
+::: {.callout-warning}
+## Limits
+- Recordings are masked. If the failure depends on masked data, the replay will not reproduce it.
+- The clock and randomness used **inside** the agent are not captured. Route them through a tool.
+- Only tool results can be corrected here. Testing another prompt or plan would need an extension.
+- The `is_failure` oracle must be written for each business case.
+:::
+
+## Exercises
+
+**1.** The faithful replay does not reproduce the failure. Give three possible explanations.
+
+::: {.callout-tip collapse="true"}
+## Solution
+The agent's code changed since the incident; the failure depended on the clock or on randomness; a decisive piece of data was masked.
+:::
+
+**2.** Two tools are faulty at the same time, and fixing one is not enough. What will `confirm` say?
+
+::: {.callout-tip collapse="true"}
+## Solution
+"Not confirmed" for each. The test looks for a single correction that is **sufficient by itself**. You would have to test pairs, or use *delta debugging*.
+:::
+
+**3.** (Hands-on) Replace `MockLLM` with a model that answers `link_incident` at random 19 times out of 20. What is the verdict on `get_account`?
+
+::: {.callout-tip collapse="true"}
+## Solution
+Usually 0/5 in both arms, so $p = 1$: "not confirmed". Without a control, we would have blamed an innocent tool. The test `test_control_arm_rejects_a_lucky_resampling` covers this case.
+:::
+
+## Key takeaways
+
+- No cause without a counterfactual, no counterfactual without a control.
+- A replay never touches the real world.
+- Replay is only possible if the trace is complete: it all starts with instrumentation.

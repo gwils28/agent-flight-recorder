@@ -1,6 +1,6 @@
 {
   "trajectories": 5000,
-  "stored_fraction": 0.0728,
+  "stored_fraction": 0.0694,
   "failed_kept": "100/100",
   "truncated_traces": 0,
   "wrong_tenant_spans": 0,
@@ -10,7 +10,7 @@
   "leaky_client_pii": 0,
   "kept_without_content": 0,
   "true_failure_rate": 0.02,
-  "naive_failure_rate": 0.2747,
-  "weighted_failure_rate": 0.0186,
+  "naive_failure_rate": 0.2882,
+  "weighted_failure_rate": 0.0198,
   "max_cost_gap_per_tenant": 0.0
 }

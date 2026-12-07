@@ -1,0 +1,102 @@
+---
+title: "Gouverner le contenu"
+---
+
+::: {.tldr}
+**Objectifs.** Séparer les métadonnées du contenu, comprendre les trois filets de protection, et savoir répondre à un délégué à la protection des données (DPO).
+:::
+
+## Deux natures de données
+
+| | Métadonnées | Contenu |
+|---|---|---|
+| Exemples | durée, jetons, outil, statut | prompts, réponses, arguments d'outils |
+| Sensibilité | faible | élevée : données personnelles, secrets |
+| Stockage | Tempo, Langfuse | vault chiffré |
+| Rétention | 30 jours | 7 jours |
+| Accès | équipes techniques | nominatif et journalisé |
+
+Les deux se rejoignent par le `trace_id`. On peut donc enquêter largement sur les métadonnées et n'ouvrir le contenu qu'en cas de besoin.
+
+## Trois filets
+
+```{mermaid}
+flowchart LR
+  A["1. Dans l'agent<br/>capture désactivée,<br/>masquage avant écriture"] --> B["2. Dans le Collector<br/>suppression ou<br/>second masquage"] --> C["3. Dans le vault<br/>chiffrement, expiration,<br/>journal des accès"]
+```
+
+Le deuxième filet protège contre un service mal instrumenté. `make e2e` le vérifie avec un « client fuyant » qui envoie des données personnelles brutes dans le contenu, le statut et une exception : aucune ne survit.
+
+::: {.callout-warning}
+## Ce que les regex ne voient pas
+Elles repèrent des formats : e-mails, IBAN, cartes. Elles ignorent les **noms**, les adresses et les informations de santé en texte libre. Le contenu masqué reste donc une donnée personnelle. Pour un tenant réglementé, laisse la capture désactivée ou ajoute un détecteur d'entités nommées.
+:::
+
+## Le vault en action
+
+```{python}
+import os
+from cryptography.fernet import Fernet
+from opentelemetry.exporter.otlp.proto.common.trace_encoder import encode_spans
+from flightrec import semconv as sc
+from flightrec.course import capture
+from flightrec.demo import MockLLM, support_agent
+from flightrec.i18n import set_lang, t
+from flightrec.vault import Vault, parse_otlp
+set_lang("fr")
+
+os.environ[sc.CAPTURE_ENV] = "SPAN_ONLY"
+with capture() as spans:
+    support_agent("I am jane.doe@acme.com, my VPN is down", MockLLM(),
+                  tenant="acme", conversation_id="conv-42")
+
+vault = Vault(":memory:", Fernet.generate_key())
+vault.store(parse_otlp(encode_spans(spans).SerializeToString()))
+trace_id = f"{spans[0].context.trace_id:032x}"
+
+first_chat = next(s for s in vault.read(trace_id, reader="alice") if sc.INPUT_MESSAGES in s.attributes)
+print(first_chat.attributes[sc.INPUT_MESSAGES])
+print(t("msg.erased"), vault.erase("conv-42", reader="dpo"))
+print(t("msg.after_erase"), vault.read(trace_id, reader="alice"))
+for reader, action, _, rows in vault.audit_log():
+    print(t("msg.audit"), f"{reader:<6}{action:<7}{rows} span(s)")
+```
+
+L'effacement passe par `gen_ai.conversation.id`, présent sur **chaque** span. Sans cet attribut, il serait impossible de retrouver les données d'une personne.
+
+## Modèle de fiche de registre (RGPD, article 30)
+
+À compléter et à valider avec ton DPO : ce n'est pas un avis juridique.
+
+| Rubrique | Proposition |
+|---|---|
+| Finalité | diagnostic d'incidents d'agents, audit des actions à risque |
+| Base légale | à déterminer avec le DPO (souvent l'intérêt légitime) |
+| Personnes concernées | utilisateurs finaux du support |
+| Données | messages et arguments d'outils masqués, identifiant de conversation |
+| Destinataires | astreinte et développeurs habilités, accès journalisé |
+| Durée | 7 jours (contenu), 30 jours (métadonnées) |
+| Sécurité | chiffrement applicatif, jetons par lecteur, réseau interne |
+| Effacement | `DELETE /conversations/<id>` ; prévoir aussi les sauvegardes |
+
+## Exercices
+
+**1.** Le localisateur envoie des extraits de trajectoire à un LLM externe. Quel est le risque, et quelle est la parade ?
+
+::: {.callout-tip collapse="true"}
+## Corrigé
+Le contenu quitte ton périmètre. `localize_trace` refuse donc un modèle externe pour les tenants réglementés et exige un modèle auto-hébergé. De même, la justification rédigée par le LLM n'est jamais publiée dans Langfuse : elle pourrait citer le contenu que l'on vient de retirer.
+:::
+
+**2.** Le journal d'accès conserve l'identifiant d'une conversation effacée. Est-ce un problème ?
+
+::: {.callout-tip collapse="true"}
+## Corrigé
+C'est un compromis à documenter : il faut pouvoir prouver l'effacement. Utilise des identifiants opaques, jamais un e-mail, et fixe une durée de conservation au journal.
+:::
+
+## À retenir
+
+- Métadonnées largement accessibles, contenu rare, chiffré et éphémère.
+- Trois filets indépendants, testés séparément.
+- Masqué ne veut pas dire anonyme.

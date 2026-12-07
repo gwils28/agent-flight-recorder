@@ -1,0 +1,72 @@
+---
+title: "La boîte noire de l'agent"
+subtitle: "Tracer une trajectoire, échantillonner sans mentir, trouver l'étape fautive"
+---
+
+::: {.tldr}
+**En bref.** Un agent en production est un système distribué non déterministe. Ce cours construit, pas à pas, la télémétrie qui permet de répondre à quatre questions sur une exécution passée : qu'a-t-il fait, combien a-t-il coûté, où s'est-il trompé, et peut-on le prouver ?
+:::
+
+## Le fil rouge
+
+Un éditeur SaaS opère des agents de support IT pour 120 clients (les *tenants*). Un lundi, un utilisateur écrit : « Mon VPN ne marche plus ». L'agent consulte la base de connaissances, le compte et les incidents ouverts, puis **réinitialise le mot de passe**. Or le VPN était en panne pour tout le monde.
+
+Pourquoi l'agent a-t-il fait cela ? Nous suivrons cet incident de chapitre en chapitre, jusqu'à démontrer sa cause.
+
+```{mermaid}
+flowchart LR
+  A["Observer<br/>spans fiables"] --> B["Collecter<br/>garder les bonnes traces"]
+  B --> C["Localiser<br/>émettre une hypothèse"]
+  C --> D["Rejouer<br/>la prouver"]
+  D -. "nouvelle règle" .-> A
+```
+
+## Parcours
+
+| Chapitre | Question traitée | Durée |
+|---|---|---|
+| [Les traces, de zéro](traces-101.qmd) | Qu'est-ce qu'un span, une trace, un attribut `gen_ai.*` ? | 20 min |
+| [Instrumenter sans mentir](instrumentation.qmd) | Quelles sont les six erreurs classiques ? | 40 min |
+| [Lab : les six bugs](lab.qmd) | Sauras-tu les corriger ? | 2 h |
+| [Le pipeline](pipeline.qmd) | Que fait le Collector, et dans quel ordre ? | 40 min |
+| [Échantillonner sans biais](sampling.qmd) | Pourquoi le dashboard annonce-t-il 28 % d'échecs au lieu de 2 % ? | 40 min |
+| [Gouverner le contenu](governance.qmd) | Où vont les prompts, et qui peut les lire ? | 25 min |
+| [Localiser la faute](localization.qmd) | Des règles ou un LLM-juge ? | 40 min |
+| [Rejouer pour prouver](replay.qmd) | Comment passer d'une hypothèse à une cause ? | 40 min |
+| [Exploiter](operations.qmd) | Que faire quand le Collector sature ? | 25 min |
+| [Décisions d'architecture](decisions.qmd) | Quels compromis, et quand en changer ? | 15 min |
+
+**Prérequis :** Python (fonctions, threads) et des notions de probabilités. Aucune connaissance d'OpenTelemetry n'est nécessaire.
+
+**Méthode :** le code affiché dans les chapitres est exécuté à chaque construction du site. Les exercices ont un corrigé repliable : cherche d'abord, déplie ensuite.
+
+## Démarrer
+
+```bash
+make install   # environnement Python
+make test      # tests, sans réseau ni LLM
+make lab       # l'exercice : 6 échecs au départ, à toi de jouer
+make up        # Collectors, Tempo, Prometheus, Grafana, vault (Docker)
+make e2e       # envoie 5 000 trajectoires et vérifie chaque stockage
+```
+
+## Ce qui est mesuré, et ce qui ne l'est pas
+
+Voici le relevé de `make e2e` sur la stack Docker complète :
+
+```{python}
+#| echo: false
+#| output: asis
+from flightrec.course import e2e_table
+from flightrec.i18n import set_lang
+set_lang("fr")
+e2e_table()
+```
+
+::: {.callout-important}
+## Limites à connaître
+- L'agent de démonstration et son LLM sont **simulés**.
+- Les détecteurs par règles sont mesurés sur les **vraies** données Who&When.
+- Le localisateur à base de LLM n'a **pas encore été évalué avec un vrai modèle**. Ses seuls chiffres viennent d'un faux juge, qui valide le banc d'essai et rien d'autre.
+- Le rejeu du jeu TRAIL est codé et testé sur un exemple synthétique, pas sur le vrai jeu, dont l'accès est restreint.
+:::

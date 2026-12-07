@@ -1,0 +1,22 @@
+---
+title: "References"
+---
+
+## Consulted for this repository
+
+- [OpenTelemetry GenAI conventions, v0.1.0](https://github.com/open-telemetry/semantic-conventions-genai/tree/v0.1.0) (21 November 2026): attribute names, content capture, non-additive tokens.
+- [`tail_sampling` processor](https://github.com/open-telemetry/opentelemetry-collector-contrib/tree/v0.166.0/processor/tailsamplingprocessor) and [`sum` connector](https://github.com/open-telemetry/opentelemetry-collector-contrib/tree/v0.166.0/connector/sumconnector), v0.166.0: documentation and source code.
+- [Who&When dataset](https://huggingface.co/datasets/Kevin355/Who_and_When): downloaded and analyzed.
+
+## Cited from the project draft, not re-read here
+
+- [Which Agent Causes Task Failures and When?](https://arxiv.org/abs/2505.00212): source of the 53.5% and 14.2% figures.
+- [A Survey for LLM Agent Trajectory Analysis](https://arxiv.org/abs/2612.05702): review of 55 papers on failure attribution.
+- [TRAIL](https://arxiv.org/abs/2505.08638) and its [dataset](https://huggingface.co/datasets/PatronusAI/TRAIL), gated and not redistributable.
+- [Langfuse: OpenTelemetry integration](https://langfuse.com/integrations/native/opentelemetry) and [self-hosting](https://langfuse.com/self-hosting).
+
+## Statistical methods
+
+- Horvitz and Thompson (1952), *A Generalization of Sampling Without Replacement from a Finite Universe*.
+- Wilson (1927), confidence interval for a proportion.
+- Fisher's exact test, one-sided, for two arms of equal size.

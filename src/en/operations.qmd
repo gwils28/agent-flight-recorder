@@ -1,0 +1,81 @@
+---
+title: "Operate"
+---
+
+::: {.tldr}
+**Goals.** Start the stack, know what to watch, react to an overload, and use Langfuse for the right purpose.
+:::
+
+## Start and check
+
+```bash
+make up            # creates .env with random secrets, then starts the stack
+make e2e           # 5,000 trajectories, fails if a target is missed
+make up-langfuse   # adds the LLM view (about 3 GB of images)
+make down          # stops everything, keeps the data
+```
+
+| Service | Address | Role |
+|---|---|---|
+| Grafana | <http://localhost:3300> | dashboard and trace exploration |
+| Prometheus | <http://localhost:9095> | exact metrics and alerts |
+| Langfuse | <http://localhost:3301> | LLM view: `demo@example.com`, password in `.env` |
+| Vault | `localhost:4319` | content, with a reader token |
+
+To investigate a trace: `uv run --env-file .env flightrec incident <trace_id>`.
+
+## In-house attributes
+
+| Attribute | Set by | Used to |
+|---|---|---|
+| `tenant.id` | the instrumentation | bill and isolate |
+| `agent.risk_tier` | `@agent(risk_tier=...)` | keep sensitive actions |
+| `debug.force_keep` | the online detectors | keep suspicious traces |
+| `flightrec.detectors` | the online detectors | say why |
+| `sampling.weight` | the Collector | correct the statistics |
+
+## Watch the telemetry itself
+
+| Alert | Meaning | First reflex |
+|---|---|---|
+| `SdkDropsSpans` | agents lose spans | is the Collector up? enlarge the queue |
+| `TracesEvictedBeforeDecision` | wrong weights, lost traces | raise `num_traces` or add replicas |
+| `CollectorRefusesSpans` | memory is full | see the runbook |
+| `CollectorExportFailures` | a backend is down | check Tempo, the vault, Langfuse |
+| `SpansWithoutTenant` | cost cannot be attributed | find the service by `job` |
+
+## Runbook: overloaded Collector
+
+**Principle: the agent keeps running.** Export is asynchronous and the queue is bounded. When it overflows, spans are lost and counted, but no request is blocked.
+
+1. **Confirm.** Is `CollectorRefusesSpans` firing? On which tier?
+2. **Relieve.** Add sampling replicas. Routing is redistributed: traces in flight may be split during `decision_wait`.
+3. **Reduce if needed.** Lower `baseline`, **and** adjust `sampling.weight` in the same change. A test rejects any mismatch.
+4. **Never** disable removal or masking to gain throughput.
+5. **Afterwards.** Record the period: its weighted statistics are unusable. Tier 1 metrics are unusable only if that tier refused data.
+
+## FinOps
+
+Bill from **Prometheus** (100% of traffic), never from Langfuse or Tempo, which only see kept traces. Reconcile this total with the provider's invoice every month, with a target gap under 1% per tenant. Dashboard prices are demo values.
+
+## Langfuse: what we observed
+
+Tested here with server 4.94.0, behind the Collector:
+
+- **Works:** `gen_ai.*` spans become `AGENT`, `GENERATION` and `TOOL` objects, the conversation becomes a session, and tokens are counted on generations only.
+- **Trap:** displayed volumes and costs cover **sampled** traces, and ignore the weight.
+- **Trap:** ingestion is HTTP only, no gRPC.
+- **Trap:** v4 removed older read APIs, such as `GET /api/public/traces`.
+- **Operating cost:** PostgreSQL, ClickHouse, Redis and S3 storage.
+
+**Verdict:** adopt it as the LLM view, behind a Collector, never directly from the agents.
+
+## Before production
+
+- [ ] mTLS between components (the demo is in clear text on a Docker network)
+- [ ] replica discovery with the `k8s` resolver
+- [ ] vault on PostgreSQL or S3 with KMS, and key rotation
+- [ ] vault readers authenticated through SSO
+- [ ] `DECISION_WAIT=60s`, above the P99 duration of a segment
+- [ ] load test at the real peak: not done here
+- [ ] total telemetry cost measured, target 3% of inference: not measured here

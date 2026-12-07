@@ -1,0 +1,112 @@
+---
+title: "Localize the fault"
+---
+
+::: {.tldr}
+**Goals.** Understand why finding the faulty step is hard, compare rules with an LLM judge, and interpret a negative result on real data.
+:::
+
+## Symptom and cause
+
+The `Coder` agent crashes at step 14. The real mistake is at step 3, when `Orchestrator` rephrased the request badly. Step 14 is the **symptom**, step 3 the **cause**.
+
+The [Who&When](https://arxiv.org/abs/2505.00212) dataset holds 184 failed multi-agent trajectories, annotated by hand with the faulty agent and step. According to its authors, the best method finds the right agent in 53.5% of cases, but the right step in only **14.2%**.
+
+## Two approaches
+
+```{mermaid}
+flowchart TD
+  T[Failed trajectory] --> A["<b>all_at_once</b><br/>send everything to the LLM"]
+  T --> R["<b>trace_first</b><br/>rules: first suspect"]
+  R -->|suspect found| W["LLM on ±3 steps"]
+  R -->|no suspect| A
+```
+
+`trace_first` promises fewer tokens. Its bet: the cause is **near** the first suspect. Let us check that before paying for a single LLM call.
+
+## The rules, on real data
+
+A rule flags a step if it contains an error marker (`Traceback`, `not found`...) or repeats an earlier output.
+
+```{python}
+#| output: asis
+from flightrec.course import plot_ceiling, rules_table
+from flightrec.i18n import set_lang
+set_lang("en")
+rules_table()
+```
+
+The initial guess was: "high coverage, but the cause comes several steps before the symptom". The data only half confirms it:
+
+- coverage is indeed high;
+- the first suspect is very rarely the cause;
+- above all, on Hand-Crafted, it appears **before** the cause in half of the cases. These are false alarms: a text containing "cannot" or "not found" is enough to trigger the rule, even without a mistake.
+
+## The glass ceiling
+
+If the cause is not in the window, no model can find it. So we know the **maximum** accuracy of `trace_first` without calling any LLM:
+
+```{python}
+plot_ceiling()
+```
+
+With ±3 steps, `trace_first` will never exceed 45% on Hand-Crafted. That is well above the published 14%, so the method is still worth testing, but headroom is limited. A ±10 window raises the ceiling to 76%, at the price of part of the savings.
+
+::: {.callout-important}
+## Not measured yet
+The real comparison of `all_at_once` and `trace_first` needs a real model:
+
+```bash
+LLM_MODEL=... OPENAI_API_KEY=... make eval-live DATASET=Hand-Crafted
+```
+
+For a local model, add `OPENAI_BASE_URL=http://localhost:11434/v1` (Ollama). Estimate for Hand-Crafted, 3 runs: about 1.8 million input tokens.
+:::
+
+## Reading a result with 58 cases
+
+With $n = 58$, the 95% confidence interval around 50% runs from about 37 to 63%. Two methods 10 points apart may well be equivalent. The harness takes three precautions:
+
+- a Wilson interval for each accuracy;
+- a **paired bootstrap**: cases are resampled, and both methods are compared on the same ones;
+- the three runs of a case are averaged. They measure model stability and do not add cases.
+
+## So, rules or LLM?
+
+| | Rules | LLM |
+|---|---|---|
+| Where | online, on 100% of traffic | downstream, on flagged traces |
+| Sees | errors, loops, budget, deadline | bad plan, bad delegation |
+| Cost per trajectory | under 1 ms, free | thousands of tokens |
+| Result | a signal | a **hypothesis**, to be proven |
+
+A judge on 2 million trajectories a day, at 6,000 tokens each, would read **12 billion tokens a day**, mostly to produce plausible but wrong explanations.
+
+## Exercises
+
+**1.** The synthetic dataset gives "first suspect = cause" in 70% of cases. Why is that figure worthless?
+
+::: {.callout-tip collapse="true"}
+## Solution
+The error is planted **on** the faulty step in 70% of cases. We recover the generator's assumption, not a property of the world. This dataset only checks that the code runs.
+:::
+
+**2.** In Hand-Crafted, steps have roles such as `Orchestrator (-> WebSurfer)`, while the annotation says `Orchestrator`. What happens if we compare without normalizing?
+
+::: {.callout-tip collapse="true"}
+## Solution
+A right answer would count as wrong. We would measure a format problem, not a localizer. Likewise, we had to check that `mistake_step` starts at 0: the annotated agent matches in 173 cases out of 184 with that convention, against 34 with a one-step shift.
+:::
+
+**3.** Suggest a rule that would reduce false alarms.
+
+::: {.callout-tip collapse="true"}
+## Ideas
+Ignore an error followed by a success of the same tool, start from the **last** suspect instead of the first, or use the structured span status instead of text. Measure each idea with `flightrec rules --dataset Hand-Crafted`, and keep Algorithm-Generated as a control set to avoid overfitting.
+:::
+
+## Key takeaways
+
+- The first visible symptom is rarely the cause.
+- Compute a method's ceiling before paying to evaluate it.
+- An LLM diagnosis is a hypothesis. Proof comes from replay.

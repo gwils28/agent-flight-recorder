@@ -1,0 +1,22 @@
+---
+title: "Références"
+---
+
+## Consultées pour ce dépôt
+
+- [Conventions GenAI d'OpenTelemetry, v0.1.0](https://github.com/open-telemetry/semantic-conventions-genai/tree/v0.1.0) (21 novembre 2026) : noms d'attributs, capture du contenu, non-additivité des jetons.
+- [Processeur `tail_sampling`](https://github.com/open-telemetry/opentelemetry-collector-contrib/tree/v0.166.0/processor/tailsamplingprocessor) et [connecteur `sum`](https://github.com/open-telemetry/opentelemetry-collector-contrib/tree/v0.166.0/connector/sumconnector), v0.166.0 : documentation et code source.
+- [Who&When, jeu de données](https://huggingface.co/datasets/Kevin355/Who_and_When) : téléchargé et analysé.
+
+## Citées d'après l'ébauche du projet, non relues ici
+
+- [Which Agent Causes Task Failures and When?](https://arxiv.org/abs/2505.00212) : source des 53,5 % et 14,2 %.
+- [A Survey for LLM Agent Trajectory Analysis](https://arxiv.org/abs/2612.05702) : revue de 55 articles sur l'attribution d'échecs.
+- [TRAIL](https://arxiv.org/abs/2505.08638) et son [jeu de données](https://huggingface.co/datasets/PatronusAI/TRAIL), à accès restreint et non redistribuable.
+- [Langfuse : intégration OpenTelemetry](https://langfuse.com/integrations/native/opentelemetry) et [auto-hébergement](https://langfuse.com/self-hosting).
+
+## Méthodes statistiques
+
+- Horvitz et Thompson (1952), *A Generalization of Sampling Without Replacement from a Finite Universe*.
+- Wilson (1927), intervalle de confiance d'une proportion.
+- Test exact de Fisher, unilatéral, pour deux bras de même taille.

@@ -1,0 +1,119 @@
+---
+title: "Le pipeline"
+---
+
+::: {.tldr}
+**Objectifs.** Comprendre le rôle des deux étages du Collector, pourquoi l'ordre des traitements est critique, et pourquoi une configuration « valide » peut quand même être fausse.
+:::
+
+## Instrumenter une fois, décider au centre
+
+Les agents envoient des spans bruts au **Collector** OpenTelemetry. Toute la politique (échantillonnage, masquage, routage) y est rassemblée, versionnée et testée comme du code. Changer de backend ne touche aucun agent.
+
+```{mermaid}
+flowchart TB
+  A[Agents] -->|OTLP| L
+  subgraph T1["Étage 1 : répartition"]
+    L["Métriques exactes<br/>sur 100 % des spans"] --> LB["Routage par trace_id"]
+  end
+  L --> P[(Prometheus)]
+  LB --> S
+  subgraph T2["Étage 2 : échantillonnage, N répliques"]
+    S["Décision unique<br/>par trace"] --> W["Poids 1/π"]
+    W --> M["Chemin métadonnées<br/>contenu supprimé"]
+    W --> C["Chemin contenu<br/>PII masquées"]
+  end
+  M --> TE[("Tempo et Langfuse<br/>30 jours")]
+  C --> V[("Vault chiffré<br/>7 jours")]
+```
+
+## Pourquoi deux étages ?
+
+Pour décider de garder une trace, il faut l'avoir vue **en entier**. Si ses spans arrivent sur deux répliques, chacune juge une moitié d'histoire et l'une peut jeter ce que l'autre garde. L'étage 1 envoie donc tous les spans d'un même `trace_id` à la même réplique.
+
+Il calcule aussi les métriques **avant** l'échantillonnage. Elles sont donc exactes, ce qui évite le biais étudié au [chapitre suivant](sampling.qmd).
+
+## Les règles de conservation
+
+| Règle | Conserve |
+|---|---|
+| `keep-errors` | toute trace avec un span en erreur |
+| `keep-slow` | toute trace de plus de 20 s |
+| `keep-risky` | les agents à risque `r2` ou `r3` (écritures, actions sensibles) |
+| `keep-flagged` | les traces marquées par les détecteurs en ligne |
+| `baseline` | 5 % du reste, au hasard |
+
+L'ordre compte : le Collector note la **première** règle satisfaite, et c'est elle qui fixe le poids. `baseline` doit donc rester en dernier. Un test le vérifie.
+
+## Une décision, deux chemins
+
+Après la décision, un connecteur `forward` duplique le flux. Les deux chemins contiennent donc exactement les mêmes traces. Avec deux échantillonneurs séparés, il faudrait deux fois plus de mémoire, et une règle non déterministe suffirait à les désynchroniser.
+
+## Deux bugs qu'une configuration valide peut cacher
+
+La commande `otelcol validate` acceptait les versions suivantes. Seul le test de bout en bout, qui relit les stockages, les a démasquées.
+
+### 1. Le nettoyage qui ne nettoyait rien
+
+```yaml
+trace_statements:
+  - delete_matching_keys(span.attributes, "^gen_ai...")
+  - delete_matching_keys(spanevent.attributes, "^exception...")
+```
+
+Dans une liste unique, le Collector déduit **un seul** contexte : le plus fin, ici `spanevent`. Les instructions ne s'exécutent alors qu'une fois par événement. Nos spans n'ont pas d'événement : rien ne s'exécutait, et 100 % des prompts arrivaient dans Tempo. **Correctif :** un groupe par contexte.
+
+### 2. Le connecteur qui doublait la facture
+
+Le connecteur `sum` (v0.166.0) ajoute la valeur une fois **par attribut de regroupement**. En regroupant par tenant et par modèle, chaque coût était exactement doublé. **Correctif :** le connecteur `signal_to_metrics`, et un contrôle permanent du coût dans `make e2e`.
+
+::: {.callout-important}
+## La leçon
+Une configuration de télémétrie se teste par ses **effets** : on envoie des données dont on connaît la vérité, puis on relit ce qui a réellement été stocké.
+:::
+
+## Attente humaine : une trace par segment
+
+Une validation humaine peut durer 72 h, alors que l'échantillonneur décide après 60 s. Garder un span ouvert pendant l'attente produirait une trace tronquée. On termine donc la trace à l'interruption, puis on en ouvre une autre, **liée** à la première :
+
+```{python}
+from opentelemetry import trace
+from flightrec.course import capture
+from flightrec.i18n import set_lang, t
+from flightrec.instrumentation import agent
+set_lang("fr")
+
+@agent("refund", risk_tier="r2")
+def segment():
+    return trace.get_current_span().get_span_context()
+
+with capture() as spans:
+    # Up to the approval request, then after the human said yes.
+    before = segment(tenant="acme", conversation_id="c1")
+    after = segment(tenant="acme", conversation_id="c1", links=[before])
+
+print(t("msg.two_traces"), before.trace_id != after.trace_id)
+print(t("msg.linked"), spans[1].links[0].context.trace_id == before.trace_id)
+```
+
+## Exercices
+
+**1.** Au pic, 3 000 traces/s arrivent, avec `decision_wait` à 60 s. Combien de traces sont en mémoire ? `num_traces: 400000` suffit-il ?
+
+::: {.callout-tip collapse="true"}
+## Corrigé
+3 000 × 60 = **180 000** traces, réparties entre les répliques. La marge est d'au moins 2,2. Si le plafond était atteint, les plus anciennes seraient évincées **avant** décision, et tous les poids deviendraient faux.
+:::
+
+**2.** Pourquoi le nettoyage est-il en `error_mode: propagate` et non `ignore` ?
+
+::: {.callout-tip collapse="true"}
+## Corrigé
+Avec `ignore`, une erreur laisse passer le span **non nettoyé**. Avec `propagate`, le lot est rejeté. Pour la confidentialité, mieux vaut perdre une trace que laisser fuir un prompt.
+:::
+
+## À retenir
+
+- Métriques avant échantillonnage, routage par `trace_id`, décision unique.
+- Pas de span ouvert pendant une attente humaine.
+- « Valide » ne veut pas dire « correct » : relis les stockages.

@@ -1,0 +1,97 @@
+---
+title: "Lab: the six bugs"
+---
+
+::: {.tldr}
+**Mission.** `lab/exercise/traced_agent.py` works, but its telemetry lies in six ways. Fix it without changing the public signatures. Time: about 2 h.
+:::
+
+## Rules
+
+```bash
+make lab             # runs the 6 tests on your version: 6 failures at first
+make lab-solution    # runs the same tests on the solution
+```
+
+Bugs are marked `BUG A` to `BUG F` in the code. Suggested order: **D, A, B, C, E, F**, from the simplest to the trickiest.
+
+**You are done when** `make lab` passes **five times in a row**. Test B is concurrent: if it passes every other time, that is a bug, not bad luck.
+
+## Progressive hints
+
+Open a hint only after being stuck for ten minutes.
+
+### D. Cost counted twice
+
+::: {.callout-note collapse="true"}
+## Hint
+Which spans match a billed call? Filter on `gen_ai.operation.name`.
+:::
+
+### A. Orphan spans
+
+::: {.callout-note collapse="true"}
+## Hint 1
+The parent span lives in a `ContextVar`. What does a pool thread receive?
+:::
+
+::: {.callout-note collapse="true"}
+## Hint 2
+`pool.submit(copy_context().run, function, arguments...)`, with one copy per task.
+:::
+
+### B. Tenant leak
+
+::: {.callout-note collapse="true"}
+## Hint
+Replace the global variable with a `ContextVar`. Set it in `invoke_agent` and restore the previous value in a `finally`. If A is fixed, the threads already receive it.
+:::
+
+### C. Content captured by default
+
+::: {.callout-note collapse="true"}
+## Hint
+Two conditions: the `SPAN_ONLY` opt-in, read at each call, and masking with `EMAIL_RE` **before** `set_attribute`.
+:::
+
+### E. Invisible retries
+
+::: {.callout-note collapse="true"}
+## Hint
+Swap the nesting: the loop outside, the span inside. A failed span carries `error.type` and the `ERROR` status.
+:::
+
+### F. Ignored deadline
+
+::: {.callout-note collapse="true"}
+## Hint
+`deadline` is already an argument of `run_tool`. Sleep at most for the time left, then mark the span as failed with `error.type="timeout"`. Raising an exception would fail the whole agent: return an error result instead.
+:::
+
+## Solution
+
+::: {.callout-tip collapse="true"}
+## Show the full solution
+
+```{python}
+#| echo: false
+#| output: asis
+from pathlib import Path
+from flightrec.course import RESULTS
+from flightrec.i18n import set_lang
+set_lang("en")
+source = (RESULTS.parent / "lab/solution/traced_agent.py").read_text(encoding="utf-8")
+print("```python\n" + source + "```")
+```
+:::
+
+## Going further
+
+1. Add a test where a tool raises an exception containing an e-mail address. Does the message reach the trace? Compare with `_span` in `src/flightrec/instrumentation.py`.
+2. Add exponential backoff between attempts, bounded by the deadline.
+3. Rewrite the agent with `asyncio`. Which bugs disappear by themselves?
+
+::: {.callout-tip collapse="true"}
+## Answer to question 3
+Bug A: `asyncio.create_task` copies the context automatically. F gets simpler with `asyncio.timeout`, which really cancels the task. B remains if you keep a global variable. C, D and E do not change.
+:::

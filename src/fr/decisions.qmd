@@ -1,0 +1,57 @@
+---
+title: "Décisions d'architecture"
+---
+
+::: {.tldr}
+Chaque décision indique son contexte, son choix et surtout son **critère de bascule** : la condition qui devrait te faire changer d'avis.
+:::
+
+## ADR 1. Échantillonner après coup
+
+**Contexte.** Avec un tirage de 1 % au départ, 99 % des échecs sont perdus.
+
+**Décision.** Décider dans le Collector, une fois la trace complète, et calculer les métriques avant.
+
+**Conséquences.** Deux étages à opérer, de la mémoire, et des statistiques à repondérer.
+
+**Critère de bascule.** Le tirage au départ devient acceptable si le taux d'échec dépasse 10 %, ou si l'étage d'échantillonnage coûte plus de 3 % de l'inférence.
+
+## ADR 2. Une trace par segment
+
+**Contexte.** Une validation humaine dure de quelques minutes à 72 h.
+
+**Décision.** Fermer la trace à l'interruption, en ouvrir une autre à la reprise, et les relier par un *span link* et `gen_ai.conversation.id`.
+
+**Conséquences.** Il faut suivre les liens pour lire toute l'histoire. Chaque segment est échantillonné séparément : pose `agent.risk_tier` sur tous.
+
+**Critère de bascule.** Une trace unique convient si le P99 de durée totale reste sous `decision_wait` et la trace sous 500 spans.
+
+## ADR 3. Un vault séparé pour le contenu
+
+**Contexte.** Un client a vu le prompt d'un autre dans un dashboard.
+
+**Décision.** Aucun contenu dans l'APM. Vault chiffré, 7 jours, accès nominatif.
+
+**Conséquences.** Un composant de plus. Le débogage demande une étape supplémentaire.
+
+**Critère de bascule.** Aucun tenant ne traite de données personnelles **et** l'APM offre un contrôle d'accès audité par champ.
+
+## ADR 4. Une seule décision, puis deux chemins
+
+**Contexte.** L'ébauche plaçait un échantillonneur dans chaque pipeline.
+
+**Décision.** Un échantillonneur unique, puis un connecteur `forward` vers les deux chemins.
+
+**Conséquences.** Moitié moins de mémoire, et une cohérence garantie entre contenu et métadonnées.
+
+**Critère de bascule.** Les deux chemins doivent avoir des politiques de conservation différentes.
+
+## ADR 5. Confirmer avec un bras témoin
+
+**Contexte.** Avec un LLM non déterministe, un échec peut disparaître par hasard.
+
+**Décision.** Ne confirmer une cause que si le contrefactuel n'échoue jamais et si le témoin échoue significativement plus.
+
+**Conséquences.** Deux fois plus d'exécutions, et des causes réelles parfois non confirmées quand l'échec est rare.
+
+**Critère de bascule.** L'agent est entièrement déterministe : une exécution par bras suffit alors.

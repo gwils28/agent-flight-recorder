@@ -1,0 +1,57 @@
+---
+title: "Architecture decisions"
+---
+
+::: {.tldr}
+Each decision gives its context, its choice and above all its **switching criterion**: the condition that should change your mind.
+:::
+
+## ADR 1. Sample after the fact
+
+**Context.** With a 1% draw at the start, 99% of failures are lost.
+
+**Decision.** Decide in the Collector, once the trace is complete, and compute metrics before that.
+
+**Consequences.** Two tiers to operate, memory, and statistics to reweight.
+
+**Switching criterion.** Head sampling becomes acceptable if the failure rate exceeds 10%, or if the sampling tier costs more than 3% of inference.
+
+## ADR 2. One trace per segment
+
+**Context.** A human approval takes from a few minutes to 72 h.
+
+**Decision.** Close the trace at the interruption, open another one on resumption, and connect them with a *span link* and `gen_ai.conversation.id`.
+
+**Consequences.** You must follow links to read the whole story. Each segment is sampled separately: set `agent.risk_tier` on all of them.
+
+**Switching criterion.** A single trace is fine if the P99 total duration stays below `decision_wait` and the trace below 500 spans.
+
+## ADR 3. A separate vault for content
+
+**Context.** A customer saw another customer's prompt in a dashboard.
+
+**Decision.** No content in the APM. Encrypted vault, 7 days, named access.
+
+**Consequences.** One more component. Debugging takes an extra step.
+
+**Switching criterion.** No tenant processes personal data **and** the APM offers audited, per-field access control.
+
+## ADR 4. One decision, then two paths
+
+**Context.** The initial draft placed a sampler in each pipeline.
+
+**Decision.** A single sampler, then a `forward` connector to both paths.
+
+**Consequences.** Half the memory, and guaranteed consistency between content and metadata.
+
+**Switching criterion.** The two paths need different retention policies.
+
+## ADR 5. Confirm with a control arm
+
+**Context.** With a non-deterministic LLM, a failure can vanish by chance.
+
+**Decision.** Confirm a cause only if the counterfactual never fails and the control fails significantly more.
+
+**Consequences.** Twice as many runs, and real causes sometimes left unconfirmed when the failure is rare.
+
+**Switching criterion.** The agent is fully deterministic: one run per arm is then enough.

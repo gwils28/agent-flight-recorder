@@ -1,0 +1,97 @@
+---
+title: "Sample without bias"
+---
+
+::: {.tldr}
+**Goals.** Understand why a sampled store lies about rates, correct it with the Horvitz-Thompson estimator, and know how many times to replay a rare bug.
+:::
+
+## The puzzle
+
+Your dashboard shows 28% failures. Customer support sees 2%. Who is right?
+
+**Intuition.** Counting failures in the store is like estimating the share of sick people in a country by polling an emergency room. *All* the sick are there, but only 5% of the healthy.
+
+## The computation
+
+Trace $i$ is kept with a probability $\pi_i$ that depends on its outcome: 1 for a failed or slow trace, 0.05 otherwise. Each kept trace therefore **stands for** $1/\pi_i$ traces: 1 for a failure, 20 for an ordinary success.
+
+The Horvitz-Thompson estimator weights each trace by $w_i = 1/\pi_i$:
+
+$$\hat{p} = \frac{\sum_{i \in S} w_i \, e_i}{\sum_{i \in S} w_i}, \qquad e_i = 1 \text{ if trace } i \text{ failed}$$
+
+**By hand.** Out of 1,000 traces, 20 failed. We keep the 20 failures and about 49 of the 980 successes.
+
+- Naive: 20 / 69 = **29%**.
+- Weighted: (20 × 1) / (20 × 1 + 49 × 20) = 20 / 1,000 = **2%**.
+
+## The simulation
+
+One million trajectories, 2% of them failed:
+
+```{python}
+from flightrec.course import plot_bias, plot_replays
+from flightrec.i18n import percent, set_lang, t
+from flightrec.sampling import replays_needed, simulate
+set_lang("en")
+
+study = simulate()
+plot_bias(study)
+print(t("msg.stored"), percent(study.stored))
+```
+
+With 7% of the volume, the weighted values match reality. An alert on the naive values would ring all the time.
+
+## Where does the weight come from in production?
+
+The Collector records the rule that kept the trace (`recordpolicy` option), then writes `sampling.weight`: 20 for `baseline`, 1 for the others. The weight travels with the trace to Tempo.
+
+The weighted rate is still an **estimate**. Its relative standard error is about $\sqrt{19/n}$ for $n$ trajectories sent, or 6% with 5,000. That is why the end-to-end test tolerates a gap of three standard errors.
+
+## Three cases where theory breaks
+
+1. **The weight is wrong.** If memory fills up, traces are evicted before the decision. No weight accounts for it. Hence the `TracesEvictedBeforeDecision` alert.
+2. **The failure is silent.** Our agent that resets the password ends with `OK`: it has a 5% chance of being kept, and the error rate ignores it.
+3. **Draws are not independent.** Replaying 99 times on an identical cache amounts to replaying once.
+
+## How many replays for a rare bug?
+
+A bug occurs with probability $p$ at each run. The probability of **never** seeing it in $n$ runs is $(1-p)^n$. To bring it under 5%:
+
+$$n \ge \frac{\ln 0.05}{\ln(1-p)}$$
+
+```{python}
+plot_replays()
+print(t("replays.point", n=replays_needed(0.03)))
+```
+
+"I ran it five times, it works": with a 3% bug, you had an 86% chance of seeing nothing.
+
+## Exercises
+
+**1.** We lower `baseline` from 5% to 1%. What is the new weight? What do we gain and lose?
+
+::: {.callout-tip collapse="true"}
+## Solution
+Weight 100. We store less, but each kept success weighs more: the estimate gets noisier (relative standard error close to $\sqrt{99/n}$). And a silent failure now has only a 1% chance of being kept.
+:::
+
+**2.** (Interview) Why not simply compute the failure rate before sampling?
+
+::: {.callout-tip collapse="true"}
+## Solution
+That is the right choice for dashboards and alerts: tier 1 metrics are exact. The weight serves **unplanned** questions, asked later on stored traces, such as "what is the failure rate of conversations that call `get_incidents` twice?".
+:::
+
+**3.** A tenant shows 0 failures in 40 stored traces, all from `baseline`. Can we conclude that its agent is reliable?
+
+::: {.callout-tip collapse="true"}
+## Solution
+For **technical** errors, yes: they are all kept, so their absence is informative. For wrong answers with an `OK` status, no: you would have to evaluate the quality of those 40 answers.
+:::
+
+## Key takeaways
+
+- A store sampled by outcome is biased **by design**.
+- Weight = 1 / retention probability, written on every trace.
+- Exact metrics for alerts, weights for exploration.

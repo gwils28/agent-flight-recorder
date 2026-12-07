@@ -44,7 +44,11 @@ def print_tree(spans: Sequence[ReadableSpan], *keys: str) -> None:
         for s in spans:
             if (s.parent.span_id if s.parent else None) == parent:
                 a = s.attributes or {}
-                shown = "  ".join(f"{k.split('.')[-1]}={a[k]}" for k in keys if k in a)
+                shown = "  ".join(
+                    f"{k.removeprefix('gen_ai.').removeprefix('usage.')}={a[k]}"
+                    for k in keys
+                    if k in a
+                )
                 print(f"{'   ' * depth}{s.name:<{32 - 3 * depth}}{shown}")
                 walk(s.context.span_id, depth + 1)
 
@@ -72,13 +76,19 @@ def waterfall(spans: Sequence[ReadableSpan]) -> None:
 
     fig, ax = _axes(height=0.4 * len(spans) + 1.2)
     origin = min(s.start_time for s in spans)
+    total = (max(s.end_time for s in spans) - origin) / 1e6
     for row, s in enumerate(spans):
         failed = sc.ERROR_TYPE in (s.attributes or {})
-        width = max((s.end_time - s.start_time) / 1e6, 0.3)
+        width = (s.end_time - s.start_time) / 1e6
         ax.barh(
-            row, width, left=(s.start_time - origin) / 1e6, height=0.5,
-            color=ORANGE if failed else BLUE, hatch="//" if failed else None, edgecolor="white",
-        )  # fmt: skip
+            row,
+            max(width, total / 150),  # keep very short spans visible
+            left=(s.start_time - origin) / 1e6,
+            height=0.5,
+            facecolor=ORANGE if failed else BLUE,
+            hatch="//" if failed else None,
+            edgecolor="white" if failed else BLUE,
+        )
     ax.set_yticks(range(len(spans)), [s.name for s in spans], color=INK)
     ax.invert_yaxis()
     ax.grid(axis="x", color=GRID, lw=0.8)

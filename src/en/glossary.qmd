@@ -1,0 +1,15 @@
+---
+title: "Glossary"
+---
+
+```{python}
+#| echo: false
+#| output: asis
+from flightrec.course import RESULTS, table
+from flightrec.i18n import set_lang, t
+set_lang("en")
+lines = (RESULTS.parent / "GLOSSARY.md").read_text(encoding="utf-8").splitlines()
+rows = [[c.strip() for c in l.strip("|").split("|")] for l in lines if l.startswith("|")][2:]
+header = [t("glossary.term"), t("glossary.other"), t("glossary.definition")]
+table(header, sorted(([fr, en, d_fr] if t("lang") == "fr" else [en, fr, d_en]) for en, fr, d_en, d_fr in rows))
+```

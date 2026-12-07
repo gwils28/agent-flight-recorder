@@ -1,0 +1,96 @@
+---
+title: "Traces from scratch"
+---
+
+::: {.tldr}
+**Goals.** Read a trace, know the three span types of an agent, and understand why adding up every token gives a wrong cost.
+:::
+
+## Intuition: a timestamped receipt
+
+A log says "this happened". A metric says "this happens 12 times a minute". A **trace** tells a complete story: who called whom, in which order, for how long, with what result.
+
+- A **span** is one operation: a start, an end, a status and attributes.
+- A **trace** is a tree of spans that share the same `trace_id`.
+- Each span knows the `span_id` of its **parent**. That link alone rebuilds the tree.
+
+## The three spans of an agent
+
+The OpenTelemetry GenAI conventions tell operations apart with `gen_ai.operation.name`:
+
+```{mermaid}
+flowchart TD
+  R["invoke_agent<br/>the whole trajectory"] --> C1["chat<br/>turn 1: pick the tools"]
+  R --> T1["execute_tool search_kb"]
+  R --> T2["execute_tool get_account"]
+  R --> T3["execute_tool get_incidents"]
+  R --> C2["chat<br/>turn 2: answer"]
+```
+
+Let us run the agent of our running example and look at its spans:
+
+```{python}
+from flightrec import semconv as sc
+from flightrec.course import capture, print_tree, waterfall
+from flightrec.demo import BACKENDS, Backend, MockLLM, support_agent
+from flightrec.i18n import set_lang, t
+set_lang("en")
+
+BACKENDS["monday"] = Backend(stale_cache=True)  # the incident cache is stale
+with capture() as spans:
+    answer = support_agent("My VPN is down", MockLLM(), tenant="acme", run_id="monday")
+
+print(t("msg.answer"), answer, "\n")
+print_tree(spans, sc.TENANT, sc.INPUT_TOKENS, sc.OUTPUT_TOKENS)
+```
+
+The agent answered `reset_password`. Notice that **every span succeeded**: technically, nothing failed. This is a **silent failure**, the hardest kind to spot.
+
+## Reading a waterfall
+
+The waterfall view places each span on the time axis. Let us add some latency and a 429 error from the provider:
+
+```{python}
+BACKENDS["slow"] = Backend(slow_s=0.06)
+with capture() as spans:
+    support_agent("My VPN is down", MockLLM(fail_first=1, latency_s=0.03),
+                  tenant="acme", run_id="slow")
+waterfall(spans)
+```
+
+Three things stand out: the first attempt failed, the tools start in parallel, and `get_incidents` alone delays the answer.
+
+## The token trap
+
+Look at the first tree again: `invoke_agent` carries the **sum** of its `chat` tokens. That is handy for display, but adding up all spans doubles the bill. The v0.1.0 specification says it explicitly: `gen_ai.usage.*` is **not additive** across span types.
+
+$$\text{cost} = \sum_{s \,\in\, \text{inference spans}} \left( n^{\text{in}}_s \, p^{\text{in}} + n^{\text{out}}_s \, p^{\text{out}} \right)$$
+
+## A standard that still moves
+
+No `gen_ai.*` attribute is stable: they all have *Development* status. The first standalone release (v0.1.0, 21 November 2026) still renames metrics and attributes. Hence two rules:
+
+1. names are isolated in **a single file**, `semconv.py`;
+2. translations for each backend happen **in the Collector**, not in the agents.
+
+## Exercises
+
+**1.** An agent makes 3 LLM turns and calls 4 tools, without any retry. How many spans?
+
+::: {.callout-tip collapse="true"}
+## Solution
+1 `invoke_agent` + 3 `chat` + 4 `execute_tool` = **8 spans**.
+:::
+
+**2.** In your tracing tool, the trajectory has no tools, but you see three single-span traces named `execute_tool`. What happened?
+
+::: {.callout-tip collapse="true"}
+## Solution
+The tools lost their parent: they are **orphan spans**. The context did not follow into the threads. This is bug A of the next chapter.
+:::
+
+## Key takeaways
+
+- One trajectory = one trace = a tree with three span types.
+- An "OK" status means "no exception", not "right answer".
+- Cost is computed on inference spans only.

@@ -1,0 +1,125 @@
+---
+title: "Rejouer pour prouver"
+---
+
+::: {.tldr}
+**Objectifs.** Rejouer une trajectoire de façon déterministe, tester une cause par contrefactuel, et comprendre pourquoi un bras témoin est indispensable.
+:::
+
+## Le principe
+
+Le vault a conservé les sorties du LLM et des outils. On relance donc le **vrai code de l'agent** en lui servant ces enregistrements. Puis on pose la question causale : « si cet outil avait répondu autrement, l'échec aurait-il eu lieu ? »
+
+```{mermaid}
+flowchart TD
+  V[(Vault)] --> F{"1. Rejeu fidèle :<br/>l'échec revient ?"}
+  F -- non --> N["Non reproductible"]
+  F -- oui --> T["2. Témoin<br/>même point de reprise,<br/>résultat d'origine"]
+  F -- oui --> C["3. Contrefactuel<br/>même point de reprise,<br/>résultat corrigé"]
+  T --> D{"Le témoin échoue,<br/>le contrefactuel jamais ?"}
+  C --> D
+  D -- oui --> K["Cause confirmée"]
+  D -- non --> X["Non confirmée"]
+```
+
+## L'incident du lundi, enfin expliqué
+
+```{python}
+import os
+from opentelemetry.exporter.otlp.proto.common.trace_encoder import encode_spans
+from flightrec import semconv as sc
+from flightrec.course import capture, verdict_table
+from flightrec.demo import BACKENDS, VPN_OUTAGE, Backend, MockLLM, is_failure, support_agent
+from flightrec.i18n import set_lang, t
+from flightrec.replay import Recording, confirm, replay
+from flightrec.vault import parse_otlp
+set_lang("fr")
+
+os.environ[sc.CAPTURE_ENV] = "SPAN_ONLY"
+BACKENDS["monday"] = Backend(stale_cache=True)
+with capture() as spans:
+    support_agent("My VPN is down", MockLLM(), tenant="acme", run_id="monday")
+recording = Recording.from_spans(parse_otlp(encode_spans(spans).SerializeToString()))
+
+def run(message, llm):
+    return support_agent(message, llm, tenant="replay")
+
+print(t("msg.faithful"), replay(run, recording))
+```
+
+Le rejeu reproduit l'erreur, alors que le système d'incidents fonctionne de nouveau. Les outils réels n'ont donc pas été appelés. Testons maintenant chaque outil comme suspect :
+
+```{python}
+#| output: asis
+fixes = {
+    "search_kb": {"article": "none"},
+    "get_account": {"status": "locked"},
+    "get_incidents": VPN_OUTAGE,
+}
+verdict_table({
+    call.name: confirm(run, recording, call.span_id, fixes[call.name], MockLLM, is_failure)
+    for call in recording.tools
+})
+```
+
+Seule la correction de `get_incidents` fait disparaître l'échec. **Cause confirmée** : l'outil a lu un cache périmé. Le correctif concerne l'outil, pas le prompt.
+
+## Pourquoi un bras témoin ?
+
+Imagine un LLM qui ne se trompe qu'une fois sur vingt. Tu corriges n'importe quoi, tu relances, et l'échec disparaît. Tu cries victoire, à tort : il aurait disparu **sans** ta correction.
+
+Le témoin repart du même point avec le résultat d'origine. La cause n'est confirmée que si le témoin échoue nettement plus que le contrefactuel. On le quantifie par le test exact de Fisher. Avec 5 exécutions par bras, 5 échecs contre 0 :
+
+$$p = \frac{\binom{5}{5}\binom{5}{0}}{\binom{10}{5}} = \frac{1}{252} \approx 0{,}004$$
+
+```{python}
+from flightrec.replay import fisher_one_sided
+from flightrec.i18n import number
+for control in (5, 4, 3, 2):
+    print(t("msg.fisher", control=control, p=number(fisher_one_sided(control, 0, 5), 3)))
+```
+
+Au seuil de 5 %, il faut au moins 4 échecs sur 5 dans le témoin. Pour un échec plus rare, augmente `runs`.
+
+## Garde-fous
+
+- **Aucun effet de bord.** Pendant un rejeu, `@tool` n'appelle jamais la vraie fonction. Un remboursement ne part pas deux fois.
+- **Pas d'invention.** Si l'agent demande un appel jamais enregistré, le rejeu s'arrête avec `ReplayDivergence`.
+- **Les échecs sont rejoués aussi**, avec leur `error.type` d'origine.
+
+::: {.callout-warning}
+## Limites
+- Les enregistrements sont masqués. Si l'échec dépend d'une donnée masquée, le rejeu ne le reproduira pas.
+- L'horloge et l'aléa utilisés **dans** l'agent ne sont pas capturés. Fais-les passer par un outil.
+- On ne corrige ici que des résultats d'outils. Tester un prompt ou un plan différent demanderait une extension.
+- L'oracle `is_failure` est à écrire pour chaque métier.
+:::
+
+## Exercices
+
+**1.** Le rejeu fidèle ne reproduit pas l'échec. Donne trois explications possibles.
+
+::: {.callout-tip collapse="true"}
+## Corrigé
+Le code de l'agent a changé depuis l'incident ; l'échec dépendait de l'horloge ou de l'aléa ; une donnée décisive a été masquée.
+:::
+
+**2.** Deux outils sont fautifs en même temps, et corriger un seul ne suffit pas. Que dira `confirm` ?
+
+::: {.callout-tip collapse="true"}
+## Corrigé
+« Non confirmé » pour chacun. Le test porte sur une cause **à elle seule suffisante** à corriger l'échec. Il faudrait tester des paires, ou utiliser le *delta debugging*.
+:::
+
+**3.** (Pratique) Remplace `MockLLM` par un modèle qui répond `link_incident` au hasard 19 fois sur 20. Que devient le verdict sur `get_account` ?
+
+::: {.callout-tip collapse="true"}
+## Corrigé
+Le plus souvent 0/5 dans les deux bras, donc $p = 1$ : « non confirmé ». Sans témoin, on aurait accusé un innocent. Le test `test_control_arm_rejects_a_lucky_resampling` couvre ce cas.
+:::
+
+## À retenir
+
+- Pas de cause sans contrefactuel, pas de contrefactuel sans témoin.
+- Un rejeu ne touche jamais le monde réel.
+- Le rejeu n'est possible que si la trace est complète : tout part de l'instrumentation.

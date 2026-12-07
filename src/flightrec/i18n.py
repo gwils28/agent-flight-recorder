@@ -6,6 +6,34 @@ LANGS = ("fr", "en")
 _current = "en"
 
 LABELS: dict[str, dict[str, str]] = {
+    "lang": {"fr": "fr", "en": "en"},
+    "msg.answer": {"fr": "Réponse :", "en": "Answer:"},
+    "msg.no_copy": {"fr": "sans copie :", "en": "without copy:"},
+    "msg.copy": {"fr": "avec copie :", "en": "with copy:   "},
+    "msg.cost_ratio": {"fr": "coût naïf / coût correct =", "en": "naive cost / correct cost ="},
+    "msg.stopped": {"fr": "{error} après {s} s", "en": "{error} after {s} s"},
+    "msg.bench": {
+        "fr": "{n} trajectoires concurrentes, {spans} spans, {wrong} au mauvais tenant",
+        "en": "{n} concurrent trajectories, {spans} spans, {wrong} with a wrong tenant",
+    },
+    "msg.overhead": {
+        "fr": "surcoût par span, P95 : {ms} ms (cible : moins de 1 ms)",
+        "en": "overhead per span, P95: {ms} ms (target: under 1 ms)",
+    },
+    "msg.two_traces": {"fr": "deux traces distinctes :", "en": "two distinct traces:"},
+    "msg.linked": {"fr": "liées entre elles :", "en": "linked together:"},
+    "msg.stored": {"fr": "Part du volume stockée :", "en": "Share of the volume stored:"},
+    "msg.erased": {"fr": "spans effacés :", "en": "spans erased:"},
+    "msg.after_erase": {"fr": "après effacement :", "en": "after erasure:"},
+    "msg.audit": {"fr": "journal :", "en": "audit log:"},
+    "msg.faithful": {"fr": "Rejeu fidèle :", "en": "Faithful replay:"},
+    "msg.fisher": {
+        "fr": "témoin {control}/5, contrefactuel 0/5 : p = {p}",
+        "en": "control {control}/5, counterfactual 0/5: p = {p}",
+    },
+    "glossary.term": {"fr": "Français", "en": "English"},
+    "glossary.other": {"fr": "Anglais", "en": "French"},
+    "glossary.definition": {"fr": "Définition", "en": "Definition"},
     "waterfall.title": {
         "fr": "Une trajectoire = une trace",
         "en": "One trajectory = one trace",

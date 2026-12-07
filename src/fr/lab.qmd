@@ -1,0 +1,97 @@
+---
+title: "Lab : les six bugs"
+---
+
+::: {.tldr}
+**Mission.** `lab/exercise/traced_agent.py` fonctionne, mais sa télémétrie ment de six façons. Corrige-le sans changer les signatures publiques. Durée : environ 2 h.
+:::
+
+## Règles du jeu
+
+```bash
+make lab             # lance les 6 tests sur ta version : 6 échecs au départ
+make lab-solution    # lance les mêmes tests sur le corrigé
+```
+
+Les bugs sont signalés par `BUG A` à `BUG F` dans le code. Procède dans l'ordre conseillé : **D, A, B, C, E, F**, du plus simple au plus délicat.
+
+**C'est fini quand** `make lab` réussit **cinq fois de suite**. Le test B est concurrent : s'il passe une fois sur deux, c'est un bug, pas de la malchance.
+
+## Indices progressifs
+
+Ouvre un indice seulement si tu bloques depuis dix minutes.
+
+### D. Coût compté deux fois
+
+::: {.callout-note collapse="true"}
+## Indice
+Quels spans correspondent à un appel facturé ? Filtre sur `gen_ai.operation.name`.
+:::
+
+### A. Spans orphelins
+
+::: {.callout-note collapse="true"}
+## Indice 1
+Le span parent vit dans une `ContextVar`. Que reçoit un thread du pool ?
+:::
+
+::: {.callout-note collapse="true"}
+## Indice 2
+`pool.submit(copy_context().run, fonction, arguments...)`, avec une copie par tâche.
+:::
+
+### B. Fuite de tenant
+
+::: {.callout-note collapse="true"}
+## Indice
+Remplace la variable globale par une `ContextVar`. Pose-la dans `invoke_agent` et rétablis l'ancienne valeur dans un `finally`. Si A est corrigé, les threads la recevront déjà.
+:::
+
+### C. Contenu capturé par défaut
+
+::: {.callout-note collapse="true"}
+## Indice
+Deux conditions : l'opt-in `SPAN_ONLY`, lu à chaque appel, et le masquage avec `EMAIL_RE` **avant** `set_attribute`.
+:::
+
+### E. Tentatives invisibles
+
+::: {.callout-note collapse="true"}
+## Indice
+Inverse l'imbrication : la boucle à l'extérieur, le span à l'intérieur. Un span raté porte `error.type` et le statut `ERROR`.
+:::
+
+### F. Échéance ignorée
+
+::: {.callout-note collapse="true"}
+## Indice
+`deadline` arrive déjà en argument de `run_tool`. Dors au plus le temps restant, puis marque le span en erreur avec `error.type="timeout"`. Lever une exception ferait échouer tout l'agent : renvoie plutôt un résultat d'erreur.
+:::
+
+## Corrigé commenté
+
+::: {.callout-tip collapse="true"}
+## Voir la solution complète
+
+```{python}
+#| echo: false
+#| output: asis
+from pathlib import Path
+from flightrec.course import RESULTS
+from flightrec.i18n import set_lang
+set_lang("fr")
+source = (RESULTS.parent / "lab/solution/traced_agent.py").read_text(encoding="utf-8")
+print("```python\n" + source + "```")
+```
+:::
+
+## Pour aller plus loin
+
+1. Ajoute un test où l'un des outils lève une exception contenant un e-mail. Le message arrive-t-il dans la trace ? Compare avec `_span` dans `src/flightrec/instrumentation.py`.
+2. Ajoute une attente exponentielle entre les tentatives, bornée par l'échéance.
+3. Réécris l'agent avec `asyncio`. Quels bugs disparaissent d'eux-mêmes ?
+
+::: {.callout-tip collapse="true"}
+## Réponse à la question 3
+Le bug A : `asyncio.create_task` copie le contexte automatiquement. F devient plus simple avec `asyncio.timeout`, qui annule réellement la tâche. B persiste si tu gardes une variable globale. C, D et E ne changent pas.
+:::

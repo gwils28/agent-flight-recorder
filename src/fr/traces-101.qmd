@@ -1,0 +1,96 @@
+---
+title: "Les traces, de zéro"
+---
+
+::: {.tldr}
+**Objectifs.** Savoir lire une trace, connaître les trois types de spans d'un agent, et comprendre pourquoi additionner tous les jetons donne un coût faux.
+:::
+
+## L'intuition : un ticket de caisse horodaté
+
+Un journal (*log*) dit « il s'est passé ceci ». Une métrique dit « cela arrive 12 fois par minute ». Une **trace** raconte une histoire complète : qui a appelé qui, dans quel ordre, combien de temps, avec quel résultat.
+
+- Un **span** est une opération : un début, une fin, un statut et des attributs.
+- Une **trace** est un arbre de spans qui partagent le même `trace_id`.
+- Chaque span connaît le `span_id` de son **parent**. C'est ce lien, et lui seul, qui reconstitue l'arbre.
+
+## Les trois spans d'un agent
+
+Les conventions GenAI d'OpenTelemetry distinguent les opérations par `gen_ai.operation.name` :
+
+```{mermaid}
+flowchart TD
+  R["invoke_agent<br/>la trajectoire entière"] --> C1["chat<br/>tour 1 : choisir les outils"]
+  R --> T1["execute_tool search_kb"]
+  R --> T2["execute_tool get_account"]
+  R --> T3["execute_tool get_incidents"]
+  R --> C2["chat<br/>tour 2 : répondre"]
+```
+
+Exécutons l'agent du fil rouge et regardons ses spans :
+
+```{python}
+from flightrec import semconv as sc
+from flightrec.course import capture, print_tree, waterfall
+from flightrec.demo import BACKENDS, Backend, MockLLM, support_agent
+from flightrec.i18n import set_lang, t
+set_lang("fr")
+
+BACKENDS["monday"] = Backend(stale_cache=True)  # the incident cache is stale
+with capture() as spans:
+    answer = support_agent("My VPN is down", MockLLM(), tenant="acme", run_id="monday")
+
+print(t("msg.answer"), answer, "\n")
+print_tree(spans, sc.TENANT, sc.INPUT_TOKENS, sc.OUTPUT_TOKENS)
+```
+
+L'agent a répondu `reset_password`. Remarque que **tous les spans sont en succès** : techniquement, rien n'a échoué. C'est un **échec silencieux**, le plus difficile à repérer.
+
+## Lire une cascade
+
+La vue en cascade place chaque span sur l'axe du temps. Ajoutons de la latence et une erreur 429 du fournisseur :
+
+```{python}
+BACKENDS["slow"] = Backend(slow_s=0.06)
+with capture() as spans:
+    support_agent("My VPN is down", MockLLM(fail_first=1, latency_s=0.03),
+                  tenant="acme", run_id="slow")
+waterfall(spans)
+```
+
+Trois choses sautent aux yeux : la première tentative a échoué, les outils partent en parallèle, et `get_incidents` retarde à lui seul la réponse.
+
+## Le piège des jetons
+
+Regarde à nouveau le premier arbre : `invoke_agent` porte la **somme** des jetons de ses `chat`. C'est pratique à l'affichage, mais additionner tous les spans double la facture. La spécification v0.1.0 le dit explicitement : `gen_ai.usage.*` n'est **pas additif** entre types de spans.
+
+$$\text{coût} = \sum_{s \,\in\, \text{spans d'inférence}} \left( n^{\text{entrée}}_s \, p^{\text{entrée}} + n^{\text{sortie}}_s \, p^{\text{sortie}} \right)$$
+
+## Un standard encore mouvant
+
+Aucun attribut `gen_ai.*` n'est stable : tous sont au statut *Development*. La première version autonome (v0.1.0, 21 novembre 2026) renomme encore des métriques et des attributs. D'où deux règles :
+
+1. les noms sont isolés dans **un seul fichier**, `semconv.py` ;
+2. les traductions vers chaque backend se font **dans le Collector**, pas dans les agents.
+
+## Exercices
+
+**1.** Un agent fait 3 tours de LLM et appelle 4 outils, sans nouvelle tentative. Combien de spans ?
+
+::: {.callout-tip collapse="true"}
+## Corrigé
+1 `invoke_agent` + 3 `chat` + 4 `execute_tool` = **8 spans**.
+:::
+
+**2.** Dans ton outil de suivi, la trajectoire n'a aucun outil, mais tu vois trois traces d'un seul span nommées `execute_tool`. Que s'est-il passé ?
+
+::: {.callout-tip collapse="true"}
+## Corrigé
+Les outils ont perdu leur parent : ce sont des **spans orphelins**. Le contexte n'a pas suivi dans les threads. C'est le bug A du chapitre suivant.
+:::
+
+## À retenir
+
+- Une trajectoire = une trace = un arbre à trois types de spans.
+- Le statut « OK » signifie « pas d'exception », pas « bonne réponse ».
+- Le coût se calcule sur les spans d'inférence uniquement.

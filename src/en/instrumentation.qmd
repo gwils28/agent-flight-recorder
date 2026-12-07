@@ -1,0 +1,157 @@
+---
+title: "Instrument without lying"
+---
+
+::: {.tldr}
+**Goals.** Understand the six mistakes that make agent telemetry misleading, the Python mechanism behind each one, and how to fix them.
+:::
+
+Without a trace, you do not know what the agent did. With a wrong trace, you believe you do, which is worse.
+
+| | Mistake | Consequence |
+|---|---|---|
+| A | Context lost between threads | Tools vanish from the trajectory |
+| B | Tenant in a global variable | One customer sees another's data |
+| C | Content captured by default | Personal data leaks into the APM |
+| D | Tokens added up everywhere | The bill doubles |
+| E | Retries hidden in a single span | Quota saturation is invisible |
+| F | Deadline not propagated | The tool works for a client that already left |
+
+## A and B: context and threads
+
+OpenTelemetry keeps the current span in a `ContextVar`. Its value depends on the **execution context**: two concurrent requests each have their own. But a pool thread does not automatically receive the caller's context.
+
+```{python}
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import ContextVar, copy_context
+from flightrec.i18n import number, set_lang, t
+set_lang("en")
+
+tenant = ContextVar("tenant", default="unknown")
+tenant.set("acme")
+
+with ThreadPoolExecutor() as pool:
+    print(t("msg.no_copy"), pool.submit(tenant.get).result())
+    print(t("msg.copy"), pool.submit(copy_context().run, tenant.get).result())
+```
+
+A single line, `copy_context().run`, carries the parent span, the tenant and the deadline. You need **one copy per task**: the same context cannot be used by two threads at once.
+
+What about the global variable? It works in development, with one request at a time:
+
+```{mermaid}
+sequenceDiagram
+  participant A as Acme request
+  participant G as Global variable
+  participant B as Globex request
+  A->>G: tenant = acme
+  B->>G: tenant = globex
+  A->>G: read the tenant
+  G-->>A: globex (leak)
+```
+
+::: {.callout-note}
+## Across processes
+The context travels in the `traceparent` HTTP header (or in `_meta` for an MCP call), and the tenant in the `baggage`. Beware: baggage follows outgoing calls. Never put a secret in it, and never send it to a third party. See `inject` and `remote_parent`.
+:::
+
+## C: content is regulated data
+
+By default, nothing is captured. With `OTEL_INSTRUMENTATION_GENAI_CAPTURE_CONTENT=SPAN_ONLY`, content is written, but **masked first**:
+
+```{python}
+from flightrec.redact import redacted_json
+print(redacted_json({"message": "I am jane.doe@acme.com", "card": 4111111111111111}))
+```
+
+Two details matter:
+
+- **Mask before serializing.** A regex applied to serialized JSON can break an escape sequence.
+- **Exceptions talk too much.** By default, the SDK records the message and the stack trace, which often contain personal data. Here, only `error.type` is kept.
+
+## D: count inference only
+
+```{python}
+from flightrec import semconv as sc
+from flightrec.course import capture, print_tree
+from flightrec.demo import BACKENDS, Backend, MockLLM, support_agent
+from flightrec.finops import cost_by_tenant
+
+with capture() as spans:
+    support_agent("My VPN is down", MockLLM(), tenant="acme")
+
+attributes = [s.attributes for s in spans]
+naive = sum(a.get(sc.INPUT_TOKENS, 0) * 0.25e-6 + a.get(sc.OUTPUT_TOKENS, 0) * 2e-6 for a in attributes)
+print(t("msg.cost_ratio"), number(naive / cost_by_tenant(attributes)["acme"]))
+```
+
+## E: one span per attempt
+
+```{python}
+with capture() as spans:
+    support_agent("My VPN is down", MockLLM(fail_first=2), tenant="acme")
+print_tree(spans, sc.RETRY_ATTEMPT, sc.ERROR_TYPE)
+```
+
+Both failures are visible, with their duration. You can now plot the 429 rate and see saturation coming.
+
+## F: the deadline travels with the request
+
+Python cannot kill a thread. `future.result(timeout=...)` returns, but the thread keeps consuming. The only real solution is **cooperative**: the tool checks the time left.
+
+```{python}
+import time
+BACKENDS["slow"] = Backend(slow_s=10)  # the tool wants 10 s
+start = time.monotonic()
+with capture() as spans:
+    try:
+        support_agent("My VPN is down", MockLLM(), tenant="acme", run_id="slow", deadline_s=0.2)
+    except Exception as exc:
+        print(t("msg.stopped", error=type(exc).__name__, s=number(time.monotonic() - start)), "\n")
+print_tree(spans, sc.ERROR_TYPE, sc.DETECTORS)
+```
+
+In practice, pass `remaining()` as the `timeout` of every HTTP or SQL call made by a tool.
+
+## Bonus: online detectors
+
+The root carries `flightrec.detectors=('deadline',)`. During the run, simple rules watch for tool loops, the token budget, the deadline and exhausted retries. They have two effects:
+
+1. **act right away**: on the third identical call, the loop is cut;
+2. **force retention** of the trace, with `debug.force_keep`.
+
+Timing matters. The flag must be set **before** the sampling decision. An analyzer plugged in after the Collector would only see traces that were already kept.
+
+## What does it cost?
+
+```{python}
+#| echo: false
+from flightrec.course import result
+b = result("bench")
+print(t("msg.bench", n=b["trajectories"], spans=b["spans"], wrong=b["wrong_tenant_spans"]))
+print(t("msg.overhead", ms=number(b["overhead_ms_p95"], 3)))
+```
+
+Measured on a development machine, without content capture.
+
+## Exercises
+
+**1.** Why read the capture environment variable at each call, and not when the module is imported?
+
+::: {.callout-tip collapse="true"}
+## Solution
+A value read at import time is frozen for the life of the process. Read at each call, it can be changed by the running program, and tests can check both modes.
+:::
+
+**2.** A colleague suggests passing `tenant.id` as an argument of every function instead of using a `ContextVar`. Is that wrong?
+
+::: {.callout-tip collapse="true"}
+## Solution
+No, it is even more explicit. But you must change every signature, including those of third-party libraries, and one omission is enough. The `ContextVar` covers everything that runs within the request.
+:::
+
+## Key takeaways
+
+- `copy_context().run` solves A and B together.
+- Capture off by default, masking before writing, never an exception message.
+- One span per attempt, one cost per inference, one deadline for all.

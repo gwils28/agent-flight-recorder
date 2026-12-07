@@ -1,0 +1,119 @@
+---
+title: "The pipeline"
+---
+
+::: {.tldr}
+**Goals.** Understand the role of the two Collector tiers, why processing order is critical, and why a "valid" configuration can still be wrong.
+:::
+
+## Instrument once, decide centrally
+
+Agents send raw spans to the OpenTelemetry **Collector**. The whole policy (sampling, masking, routing) lives there, versioned and tested like code. Changing backends touches no agent.
+
+```{mermaid}
+flowchart TB
+  A[Agents] -->|OTLP| L
+  subgraph T1["Tier 1: load balancing"]
+    L["Exact metrics<br/>on 100% of spans"] --> LB["Routing by trace_id"]
+  end
+  L --> P[(Prometheus)]
+  LB --> S
+  subgraph T2["Tier 2: sampling, N replicas"]
+    S["One decision<br/>per trace"] --> W["Weight 1/π"]
+    W --> M["Metadata path<br/>content removed"]
+    W --> C["Content path<br/>PII masked"]
+  end
+  M --> TE[("Tempo and Langfuse<br/>30 days")]
+  C --> V[("Encrypted vault<br/>7 days")]
+```
+
+## Why two tiers?
+
+To decide whether to keep a trace, you must have seen **all of it**. If its spans land on two replicas, each one judges half a story, and one may drop what the other keeps. Tier 1 therefore sends all spans of a `trace_id` to the same replica.
+
+It also computes metrics **before** sampling. They are exact, which avoids the bias studied in the [next chapter](sampling.qmd).
+
+## Retention rules
+
+| Rule | Keeps |
+|---|---|
+| `keep-errors` | any trace with a failed span |
+| `keep-slow` | any trace longer than 20 s |
+| `keep-risky` | agents with risk `r2` or `r3` (writes, sensitive actions) |
+| `keep-flagged` | traces flagged by the online detectors |
+| `baseline` | 5% of the rest, at random |
+
+Order matters: the Collector records the **first** matching rule, and that rule sets the weight. `baseline` must therefore stay last. A test checks it.
+
+## One decision, two paths
+
+After the decision, a `forward` connector duplicates the stream. Both paths therefore hold exactly the same traces. Two separate samplers would need twice the memory, and a single non-deterministic rule would desynchronize them.
+
+## Two bugs that a valid configuration can hide
+
+`otelcol validate` accepted the versions below. Only the end-to-end test, which reads the stores back, exposed them.
+
+### 1. The cleanup that cleaned nothing
+
+```yaml
+trace_statements:
+  - delete_matching_keys(span.attributes, "^gen_ai...")
+  - delete_matching_keys(spanevent.attributes, "^exception...")
+```
+
+In a single list, the Collector infers **one** context: the finest, here `spanevent`. Statements then run once per event. Our spans have no events: nothing ran, and 100% of prompts reached Tempo. **Fix:** one group per context.
+
+### 2. The connector that doubled the bill
+
+The `sum` connector (v0.166.0) adds the value once **per grouping attribute**. Grouped by tenant and model, every cost was exactly doubled. **Fix:** the `signal_to_metrics` connector, and a permanent cost check in `make e2e`.
+
+::: {.callout-important}
+## The lesson
+Test a telemetry configuration by its **effects**: send data whose truth you know, then read back what was really stored.
+:::
+
+## Human waits: one trace per segment
+
+A human approval can take 72 h, while the sampler decides after 60 s. Keeping a span open during the wait would produce a truncated trace. So we end the trace at the interruption, then open another one, **linked** to the first:
+
+```{python}
+from opentelemetry import trace
+from flightrec.course import capture
+from flightrec.i18n import set_lang, t
+from flightrec.instrumentation import agent
+set_lang("en")
+
+@agent("refund", risk_tier="r2")
+def segment():
+    return trace.get_current_span().get_span_context()
+
+with capture() as spans:
+    # Up to the approval request, then after the human said yes.
+    before = segment(tenant="acme", conversation_id="c1")
+    after = segment(tenant="acme", conversation_id="c1", links=[before])
+
+print(t("msg.two_traces"), before.trace_id != after.trace_id)
+print(t("msg.linked"), spans[1].links[0].context.trace_id == before.trace_id)
+```
+
+## Exercises
+
+**1.** At peak, 3,000 traces/s arrive, with `decision_wait` at 60 s. How many traces are in memory? Is `num_traces: 400000` enough?
+
+::: {.callout-tip collapse="true"}
+## Solution
+3,000 × 60 = **180,000** traces, shared between the replicas. The margin is at least 2.2. If the limit were reached, the oldest traces would be evicted **before** the decision, and every weight would become wrong.
+:::
+
+**2.** Why does the cleanup use `error_mode: propagate` and not `ignore`?
+
+::: {.callout-tip collapse="true"}
+## Solution
+With `ignore`, an error lets the span through **uncleaned**. With `propagate`, the batch is rejected. For privacy, losing a trace beats leaking a prompt.
+:::
+
+## Key takeaways
+
+- Metrics before sampling, routing by `trace_id`, a single decision.
+- No open span during a human wait.
+- "Valid" does not mean "correct": read the stores back.

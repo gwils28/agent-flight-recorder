@@ -1,0 +1,112 @@
+---
+title: "Localiser la faute"
+---
+
+::: {.tldr}
+**Objectifs.** Comprendre pourquoi trouver l'étape fautive est difficile, comparer règles et LLM-juge, et interpréter un résultat négatif sur de vraies données.
+:::
+
+## Symptôme et cause
+
+L'agent `Coder` plante à l'étape 14. La vraie faute est à l'étape 3, quand `Orchestrator` a mal reformulé la demande. L'étape 14 est le **symptôme**, l'étape 3 la **cause**.
+
+Le jeu [Who&When](https://arxiv.org/abs/2505.00212) contient 184 trajectoires multi-agents en échec, annotées à la main avec l'agent et l'étape fautifs. Selon ses auteurs, la meilleure méthode trouve le bon agent dans 53,5 % des cas, mais la bonne étape dans seulement **14,2 %**.
+
+## Deux approches
+
+```{mermaid}
+flowchart TD
+  T[Trajectoire en échec] --> A["<b>all_at_once</b><br/>tout envoyer au LLM"]
+  T --> R["<b>trace_first</b><br/>règles : premier suspect"]
+  R -->|suspect trouvé| W["LLM sur ±3 étapes"]
+  R -->|aucun suspect| A
+```
+
+`trace_first` promet moins de jetons. Son pari : la cause se trouve **près** du premier suspect. Vérifions-le avant de payer le moindre appel à un LLM.
+
+## Les règles, sur les vraies données
+
+Une règle signale une étape si elle contient un marqueur d'erreur (`Traceback`, `not found`...) ou répète une sortie précédente.
+
+```{python}
+#| output: asis
+from flightrec.course import plot_ceiling, rules_table
+from flightrec.i18n import set_lang
+set_lang("fr")
+rules_table()
+```
+
+Le pronostic de départ était : « couverture élevée, mais la cause précède le symptôme de plusieurs étapes ». Les données ne le confirment qu'à moitié :
+
+- la couverture est bien élevée ;
+- le premier suspect est très rarement la cause ;
+- surtout, sur Hand-Crafted, il apparaît **avant** la cause dans la moitié des cas. Ce sont des fausses alertes : un texte contenant « cannot » ou « not found » suffit à déclencher la règle, même sans faute.
+
+## Le plafond de verre
+
+Si la cause n'est pas dans la fenêtre, aucun modèle ne peut la trouver. On connaît donc la précision **maximale** de `trace_first` sans appeler de LLM :
+
+```{python}
+plot_ceiling()
+```
+
+Avec ±3 étapes, `trace_first` ne dépassera jamais 45 % sur Hand-Crafted. C'est bien au-dessus des 14 % publiés, donc la méthode garde un intérêt, mais la marge est limitée. Une fenêtre de ±10 remonte le plafond à 76 %, au prix d'une partie de l'économie.
+
+::: {.callout-important}
+## Non mesuré à ce jour
+La comparaison réelle `all_at_once` contre `trace_first` exige un vrai modèle :
+
+```bash
+LLM_MODEL=... OPENAI_API_KEY=... make eval-live DATASET=Hand-Crafted
+```
+
+En local, ajoute `OPENAI_BASE_URL=http://localhost:11434/v1` (Ollama). Estimation pour Hand-Crafted, 3 runs : environ 1,8 million de jetons d'entrée.
+:::
+
+## Lire un résultat avec 58 cas
+
+Avec $n = 58$, l'intervalle de confiance à 95 % autour de 50 % s'étend d'environ 37 à 63 %. Deux méthodes distantes de 10 points peuvent donc être équivalentes. Le banc d'essai prend trois précautions :
+
+- un intervalle de Wilson pour chaque précision ;
+- un **bootstrap apparié** : on rééchantillonne les cas, et les deux méthodes sont comparées sur les mêmes ;
+- les trois runs d'un même cas sont moyennés. Ils mesurent la stabilité du modèle et n'ajoutent pas de cas.
+
+## Alors, règles ou LLM ?
+
+| | Règles | LLM |
+|---|---|---|
+| Où | en ligne, sur 100 % du trafic | en aval, sur les traces signalées |
+| Voit | erreurs, boucles, budget, échéance | mauvais plan, mauvaise délégation |
+| Coût par trajectoire | moins de 1 ms, gratuit | des milliers de jetons |
+| Résultat | un signal | une **hypothèse**, à prouver |
+
+Un juge sur 2 millions de trajectoires par jour, à 6 000 jetons chacune, lirait **12 milliards de jetons par jour**, pour produire surtout des explications plausibles et fausses.
+
+## Exercices
+
+**1.** Le jeu synthétique donne « premier suspect = cause » dans 70 % des cas. Pourquoi ce chiffre ne vaut-il rien ?
+
+::: {.callout-tip collapse="true"}
+## Corrigé
+L'erreur y est plantée **sur** l'étape fautive dans 70 % des cas. On retrouve l'hypothèse du générateur, pas une propriété du monde. Ce jeu sert à vérifier que le code tourne.
+:::
+
+**2.** Dans Hand-Crafted, les étapes portent des rôles comme `Orchestrator (-> WebSurfer)`, et l'annotation dit `Orchestrator`. Que se passe-t-il si on compare sans normaliser ?
+
+::: {.callout-tip collapse="true"}
+## Corrigé
+Une bonne réponse serait comptée fausse. On mesurerait un problème de format, pas un localisateur. De même, il fallait vérifier que `mistake_step` commence à 0 : l'agent annoté correspond dans 173 cas sur 184 avec cette convention, contre 34 avec un décalage d'une étape.
+:::
+
+**3.** Propose une règle qui réduirait les fausses alertes.
+
+::: {.callout-tip collapse="true"}
+## Pistes
+Ignorer une erreur suivie d'un succès du même outil, partir du **dernier** suspect plutôt que du premier, ou utiliser le statut structuré des spans au lieu du texte. Mesure chaque idée avec `flightrec rules --dataset Hand-Crafted`, en gardant Algorithm-Generated comme jeu de contrôle pour ne pas surajuster.
+:::
+
+## À retenir
+
+- Le premier symptôme visible est rarement la cause.
+- Calcule le plafond d'une méthode avant de payer pour l'évaluer.
+- Le diagnostic d'un LLM est une hypothèse. La preuve vient du rejeu.
